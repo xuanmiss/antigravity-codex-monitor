@@ -163,6 +163,10 @@ STEER_TOOL = "steer_monitor_dispatch"
 if len("mcp_antigravity-codex-monitor_monitor_" + STEER_TOOL) > 64:
     raise ValueError("Monitor steer tool exceeds the host name limit")
 
+HANDOFF_TOOL = "handoff_monitor_dispatch"
+if len("mcp_antigravity-codex-monitor_monitor_" + HANDOFF_TOOL) > 64:
+    raise ValueError("Monitor handoff tool exceeds the host name limit")
+
 
 @mcp.tool(name=STEER_TOOL, title="运行中纠偏", meta={"ui": {"visibility": ["model", "app"]}},
           description="Send a short correction or extra instruction to a running Codex app-server dispatch without restarting it. Reuse steer_id when retrying the same message. Live steer requires a running Codex app-server turn; Codex exec, Claude, DSH and finished dispatches reject it. If delivery is unknown, do not resend automatically.")
@@ -176,6 +180,25 @@ def steer_monitor_dispatch(dispatch_id: str, message: str, conversation_id: str 
     except (ValueError, OSError, sqlite3.Error) as exc:
         return CallToolResult(content=[TextContent(type="text", text=str(exc))],
                               structuredContent={"error": str(exc), "code": getattr(exc, "code", "steer_failed")},
+                              isError=True)
+
+
+@mcp.tool(name=HANDOFF_TOOL, title="转交只读评审", meta={"ui": {"visibility": ["model", "app"]}},
+          description="Hand a finished dispatch's bounded terminal snapshot to a fresh read-only review on another executor. Reuses the source physical workdir, leaves the conversation route unchanged, and frames Git state plus worker output as data. Reuse dispatch_id only to retry the same handoff. The source must be completed, aborted or failed; pass expected_source_revision to reject a stale snapshot.")
+def handoff_monitor_dispatch(source_dispatch_id: str, target_executor: str, instruction: str = "",
+                             dispatch_id: str = "", conversation_id: str = "",
+                             expected_source_revision: str = "") -> CallToolResult:
+    child = dispatch_id or uuid.uuid4().hex
+    try:
+        receipt = routing.handoff_monitor_dispatch(source_dispatch_id, target_executor, instruction,
+            dispatch_id=child, conversation_id=conversation_id,
+            expected_source_revision=expected_source_revision)
+        return CallToolResult(content=[TextContent(type="text", text=receipt["status"])],
+                              structuredContent={"dispatch_receipt": receipt,
+                                                 "followup_artifact": receipt_filename(receipt["dispatch_id"])})
+    except (ValueError, OSError, sqlite3.Error) as exc:
+        return CallToolResult(content=[TextContent(type="text", text=str(exc))],
+                              structuredContent={"error": str(exc), "code": getattr(exc, "code", "handoff_failed")},
                               isError=True)
 
 

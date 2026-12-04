@@ -35,8 +35,17 @@ def _job(conversation, dispatch_id, db=None):
             interaction = "interaction_revision" if version >= 9 else "0"
             native_fields = "native_turn_id,native_rollout_path" if version >= 9 else "NULL AS native_turn_id,NULL AS native_rollout_path"
             transport = "transport_kind" if version >= 9 else "NULL AS transport_kind"
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='handoff_links'").fetchone():
+                handoff = ("""coalesce((SELECT source_dispatch_id FROM handoff_links
+                        WHERE handoff_links.dispatch_id=jobs.id),json_extract(trace,'$.handoff_source_dispatch'))
+                    AS handoff_source_dispatch, coalesce((SELECT source_executor FROM handoff_links
+                        WHERE handoff_links.dispatch_id=jobs.id),json_extract(trace,'$.handoff_source_executor'))
+                    AS handoff_source_executor""")
+            else:
+                handoff = ("""json_extract(trace,'$.handoff_source_dispatch') AS handoff_source_dispatch,
+                    json_extract(trace,'$.handoff_source_executor') AS handoff_source_executor""")
             row = db.execute(f"""SELECT executor,status,cwd,started,updated,{native_fields},{transport},
-                json_extract(trace,'$.transport_kind') AS trace_transport,{lineage},
+                json_extract(trace,'$.transport_kind') AS trace_transport,{lineage},{handoff},
                 {routing.lane_column(version)},{launch} AS launch_model,
                 {attempt} AS attempt_id, json_extract(trace,'$.handoff_from') AS handoff_from,
                 json_extract(trace,'$.workdir') AS workdir, json_extract(trace,'$.model') AS trace_model,
@@ -163,6 +172,14 @@ def _summary(conversation, dispatch_id, job, db, *, lightweight):
                   handoff_from=job["handoff_from"] if native and native != job["handoff_from"] else None,
                   model=model, model_source=source, workdir=job["workdir"] or job["cwd"] or None,
                   updated_ms=job["updated"])
+    if job.get("handoff_source_dispatch"):
+        result["handoff_source_dispatch"] = job["handoff_source_dispatch"]
+    else:
+        result["handoff_source_dispatch"] = None
+    if job.get("handoff_source_executor"):
+        result["handoff_source_executor"] = job["handoff_source_executor"]
+    else:
+        result["handoff_source_executor"] = None
     if job["worktree_lane"]:
         result["worktree_lane"] = job["worktree_lane"]
     pending = job["pending_questions"]

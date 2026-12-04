@@ -51,6 +51,8 @@ type Turn = {
   origin?: 'agent' | 'panel';
   can_continue?: boolean;
   can_steer?: boolean;
+  handoff_source_dispatch?: string | null;
+  handoff_source_executor?: Executor | null;
   continue_revision?: string;
   started_ms: number | null;
   started_fmt: string;
@@ -162,6 +164,8 @@ type ReplyDraft = { text: string; dispatchId: string; error: string; sending: bo
 const replyDrafts = new Map<string, ReplyDraft>();
 type SteerDraft = { text: string; steerId: string; error: string; sending: boolean };
 const steerDrafts = new Map<string, SteerDraft>();
+type HandoffDraft = { text: string; error: string; sending: boolean };
+const handoffDrafts = new Map<string, HandoffDraft>();
 type Answer = {selected: string[]; text: string};
 type QuestionDraft = {address: QuestionAddress; question?: PendingQuestion; answers: Answer[]; replyId: string;
   sending: boolean; error: string; receipt?: QuestionReceipt};
@@ -1684,6 +1688,9 @@ function render(focusedTurn?: Turn, cohort = computeMultiTaskCohort(state.sessio
       const dispatcherOnLeft = false;
 
       const executorName = executorLabel(executor);
+      const handoffSource = received.handoff_source_executor;
+      const handoffBadge = handoffSource
+        ? `<span class="handoff-badge" title="由 ${executorLabel(handoffSource)} 转交的只读评审">由 ${executorLabel(handoffSource)} 转交评审</span>` : '';
       const dispatcherLabel = standalone || panelReply ? '' : runLabel(t.dispatcher_model, t.dispatcher_effort, t.status);
       const execLabel = runLabel(turnModel(t), t.effort, t.status, executor === 'codex' && ['priority', 'fast'].includes(t.service_tier || ''));
       const executorAvatar = executorIcon(executor);
@@ -1877,11 +1884,13 @@ function render(focusedTurn?: Turn, cohort = computeMultiTaskCohort(state.sessio
              ${isRun ? `<span class="live-chip">${finishing ? '✓ 已完成' : '<span class="pulse-dot"></span>执行中'}</span>` : ''}
              ${execLabel}
              <span class="speaker-name">${executorName}</span>
+             ${handoffBadge}
              <span class="avatar ${executorAvatarCls}" title="${executorName}">${executorAvatar}</span>
            </div>`
         : `<div class="speaker-line">
              <span class="avatar ${executorAvatarCls}" title="${executorName}">${executorAvatar}</span>
              <span class="speaker-name">${executorName}</span>
+             ${handoffBadge}
              ${execLabel}
              ${isRun ? `<span class="live-chip">${finishing ? '✓ 已完成' : '<span class="pulse-dot"></span>执行中'}</span>` : ''}
            </div>`;
@@ -1892,6 +1901,24 @@ function render(focusedTurn?: Turn, cohort = computeMultiTaskCohort(state.sessio
       const steerDraft = steerDispatch ? steerDrafts.get(steerDispatch) : undefined;
       const steerEnabled = received.can_steer === true && received.status === 'running'
         && !!steerDispatch && !!received.conversation_id;
+      const handoffDispatch = received.dispatch_id;
+      const handoffFinished = ['completed', 'aborted', 'failed'].includes(received.status);
+      const handoffTargets = handoffFinished && handoffDispatch && received.conversation_id
+        ? (['codex', 'dsh', 'claude'] as const).filter(key => key !== executor
+          && (state.executors ? state.executors[key]?.available === true : true))
+        : [];
+      const handoffDraft = handoffDispatch ? handoffDrafts.get(handoffDispatch) : undefined;
+      const handoffHtml = handoffTargets.length && handoffDispatch ? `
+        <details class="handoff-action" data-key="${esc(tKey)}:handoff" ${expandedKeys.has(tKey + ':handoff') ? 'open' : ''}>
+          <summary>转交评审</summary>
+          <form data-handoff="${esc(handoffDispatch)}">
+            <textarea rows="2" data-editor="handoff:${esc(handoffDispatch)}" maxlength="100000" aria-label="转交评审说明" placeholder="可选：说明希望对方重点评审什么…">${esc(handoffDraft?.text || '')}</textarea>
+            <div class="handoff-targets">${handoffTargets.map(key =>
+              `<button type="button" data-handoff-target="${key}" data-handoff-dispatch="${esc(handoffDispatch)}"${handoffDraft?.sending ? ' disabled' : ''}>交给 ${esc(executorLabel(key))}</button>`).join('')}</div>
+            <small></small>
+            <p role="alert" hidden></p>
+          </form>
+        </details>` : '';
       const codexBubble = `
         <div class="msg-row ${executorOnRight ? 'from-right' : 'from-left'}">
           <div class="msg-col ${executorOnRight ? 'exec-right-col' : 'codex-col'}">
@@ -1944,6 +1971,7 @@ function render(focusedTurn?: Turn, cohort = computeMultiTaskCohort(state.sessio
       const composing = parent && owned && !received.pending_questions?.length && (canContinue(received) ||
         (received === latest && (received.worker_running || received.status === 'running')) || replyDrafts.has(parent));
       return `<div class="round-pair${finishing ? ' finishing-turn' : ''}" data-executor="${executor}">${agBubble}${codexBubble}
+        ${handoffHtml}
         ${parent && received.conversation_id ? questionCards(received, !!owned) : ''}
         ${composing ? `<form class="reply-compose" data-parent="${esc(parent)}">
           <textarea rows="2" required data-editor="reply:${esc(parent)}" maxlength="1000000" aria-label="回复本轮" placeholder="写下给执行器的回复…"></textarea>
@@ -1974,6 +2002,7 @@ function render(focusedTurn?: Turn, cohort = computeMultiTaskCohort(state.sessio
   lastRoundMarkup = blocks;
   feedEl.querySelectorAll<HTMLFormElement>('form[data-parent]').forEach(form => syncReply(form));
   feedEl.querySelectorAll<HTMLFormElement>('form[data-steer]').forEach(form => syncSteer(form));
+  feedEl.querySelectorAll<HTMLFormElement>('form[data-handoff]').forEach(form => syncHandoff(form));
   feedEl.querySelectorAll<HTMLFormElement>('form[data-question]').forEach(syncQuestion);
   lastRenderedSid = sess.session_id;
   paintRunningMeters();
@@ -2818,6 +2847,77 @@ async function sendSteer(form: HTMLFormElement): Promise<void> {
   }
 }
 
+function syncHandoff(form: HTMLFormElement): void {
+  const dispatch = form.dataset.handoff!;
+  const draft = handoffDrafts.get(dispatch);
+  const input = form.querySelector('textarea')!;
+  const text = draft?.text || '';
+  if (input.value !== text) input.value = text;
+  input.readOnly = !!draft?.sending;
+  form.querySelectorAll<HTMLButtonElement>('[data-handoff-target]').forEach(button => {
+    button.disabled = !!draft?.sending;
+  });
+  form.querySelector('small')!.textContent = draft?.sending
+    ? '正在创建只读评审…' : '只读评审会复用本单工作目录，不修改文件。';
+  const error = form.querySelector('p')!;
+  error.textContent = draft?.error || '';
+  error.hidden = !error.textContent;
+}
+
+async function sendHandoff(button: HTMLButtonElement): Promise<void> {
+  const form = button.closest<HTMLFormElement>('form[data-handoff]');
+  const dispatch = form?.dataset.handoff;
+  const target = button.dataset.handoffTarget as Executor | undefined;
+  if (!form || !dispatch || !target) return;
+  const turn = steerTurn(dispatch);
+  let draft = handoffDrafts.get(dispatch);
+  if (!draft) {
+    draft = {text:'', error:'', sending:false};
+    handoffDrafts.set(dispatch, draft);
+  }
+  if (draft.sending || !turn?.conversation_id) return;
+  const instruction = (form.querySelector('textarea')?.value || '').trim();
+  const child = crypto.randomUUID();
+  draft.text = instruction;
+  draft.sending = true;
+  draft.error = '';
+  syncHandoff(form);
+  try {
+    const args = {source_dispatch_id:dispatch, target_executor:target, instruction,
+      dispatch_id:child, conversation_id:turn.conversation_id};
+    type HandoffResult = {dispatch_receipt?:{dispatch_id:string}; followup_artifact?:string; error?:string};
+    let result: HandoffResult | undefined;
+    if (isWebMode) {
+      const response = await fetch('/api/dispatch/handoff', {method:'POST',
+        headers:{'Content-Type':'application/json', 'X-Monitor-Action':'handoff'}, body:JSON.stringify(args)});
+      result = await response.json();
+      if (!response.ok) throw Error(result?.error || '转交失败，请重试');
+    } else {
+      if (!app || !connected) throw Error('面板尚未连接，请稍后重试');
+      const response = await app.callServerTool({name:'handoff_monitor_dispatch', arguments:args});
+      result = response.structuredContent as HandoffResult;
+      if (response.isError) throw Error(result?.error || '转交失败，请重试');
+    }
+    if (result?.dispatch_receipt?.dispatch_id !== child) throw Error('未收到匹配的派单回执，请重试');
+    handoffDrafts.delete(dispatch);
+    if (hostConversation && hostConversation !== args.conversation_id) return;
+    pinnedTarget = {dispatchId:child};
+    pinResolved = false;
+    runningAtPinRelease = null;
+    stateEpoch++;
+    lastFingerprint = '';
+    void pollNow();
+  } catch (error) {
+    draft.error = error instanceof Error ? error.message : String(error);
+    lastFingerprint = '';
+    void pollNow();
+  } finally {
+    draft.sending = false;
+    const current = document.querySelector<HTMLFormElement>(`form[data-handoff="${CSS.escape(dispatch)}"]`);
+    if (current) syncHandoff(current);
+  }
+}
+
 function wireControls(): void {
   const feed = document.getElementById('chat-feed');
   document.addEventListener?.('selectionchange', () => {
@@ -2865,6 +2965,17 @@ function wireControls(): void {
         }
       }
       syncSteer(input.form);
+      return;
+    }
+    if (input.form?.dataset.handoff) {
+      const dispatch = input.form.dataset.handoff!;
+      const draft = handoffDrafts.get(dispatch);
+      if (input.value) {
+        handoffDrafts.set(dispatch, {text:input.value, error:'', sending:draft?.sending || false});
+      } else if (draft) {
+        handoffDrafts.set(dispatch, {...draft, text:''});
+      }
+      syncHandoff(input.form);
       return;
     }
     const form = input.closest<HTMLFormElement>('form[data-parent]');
@@ -2935,6 +3046,8 @@ function wireControls(): void {
   const codexIcon = document.getElementById('route-codex-icon');
   if (codexIcon) codexIcon.innerHTML = MINI_OPENAI_SVG;
   document.addEventListener?.('click', event => {
+    const handoff = (event.target as Element).closest<HTMLButtonElement>('[data-handoff-target]');
+    if (handoff) { void sendHandoff(handoff); return; }
     const stop = (event.target as Element).closest<HTMLButtonElement>('[data-stop-job]');
     if (stop) {
       const token = stop.dataset.run!;
