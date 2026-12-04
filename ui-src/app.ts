@@ -166,6 +166,17 @@ type SteerDraft = { text: string; steerId: string; error: string; sending: boole
 const steerDrafts = new Map<string, SteerDraft>();
 type HandoffDraft = { text: string; error: string; sending: boolean };
 const handoffDrafts = new Map<string, HandoffDraft>();
+type WorktreeOp = 'merge' | 'discard';
+type WorktreePreview = {
+  ready?: boolean; can_discard?: boolean; reason?: string; warnings?: string[];
+  worktree_path?: string; source_repo?: string; source_branch?: string;
+  source_head?: string; worktree_head?: string; ahead_commits?: number; diffstat?: string;
+  uncommitted_files?: string[]; unmerged_commits?: string[]; referenced_by?: string[];
+  confirm_token?: string; expires_at_ms?: number; merged?: boolean; discarded?: boolean;
+  fast_forward?: boolean;
+};
+type WorktreeDraft = { preview?: WorktreePreview; error: string; sending: boolean; done: string };
+const worktreeDrafts = new Map<string, WorktreeDraft>();
 type Answer = {selected: string[]; text: string};
 type QuestionDraft = {address: QuestionAddress; question?: PendingQuestion; answers: Answer[]; replyId: string;
   sending: boolean; error: string; receipt?: QuestionReceipt};
@@ -1919,6 +1930,44 @@ function render(focusedTurn?: Turn, cohort = computeMultiTaskCohort(state.sessio
             <p role="alert" hidden></p>
           </form>
         </details>` : '';
+      const worktreeEligible = handoffFinished && !!received.dispatch_id && !!received.conversation_id
+        && t.workspace_kind === 'worktree';
+      const worktreePanel = (op: WorktreeOp): string => {
+        const dispatch = received.dispatch_id || '';
+        const draft = dispatch ? worktreeDrafts.get(`${dispatch}:${op}`) : undefined;
+        const preview = draft?.preview;
+        const warnings = (preview?.warnings || []).map(esc).join('<br />');
+        let body = '';
+        if (draft?.sending) body = `<small>${preview ? '正在执行…' : '正在检查…'}</small>`;
+        else if (draft?.done) body = `<small class="worktree-done">${esc(draft.done)}</small>`;
+        else if (draft?.error) body = `<p role="alert">${esc(draft.error)}</p>`;
+        else if (preview) {
+          if (op === 'merge') {
+            body = preview.ready
+              ? `<small>将把 ${preview.ahead_commits} 个提交合入 ${esc(preview.source_branch || '源分支')}。</small>`
+                + (preview.diffstat ? `<pre class="worktree-diffstat">${esc(preview.diffstat)}</pre>` : '')
+                + `<button type="button" data-worktree-confirm="merge" data-worktree-dispatch="${esc(dispatch)}">确认合并</button>`
+              : `<small class="worktree-blocked">${esc(preview.reason || '当前不可合并')}</small>`;
+          } else {
+            body = preview.can_discard
+              ? `<small>清理后无法恢复。${warnings ? `<br />${warnings}` : ''}</small>`
+                + `<button type="button" data-worktree-confirm="discard" data-worktree-dispatch="${esc(dispatch)}">确认清理</button>`
+              : `<small class="worktree-blocked">${warnings || '当前不可清理'}</small>`;
+          }
+        }
+        return `<div class="worktree-op" data-op="${op}">
+          <button type="button" data-worktree-op="${op}" data-worktree-dispatch="${esc(dispatch)}"${draft?.sending ? ' disabled' : ''}>${op === 'merge' ? '合并副本' : '清理副本'}</button>
+          ${body}
+        </div>`;
+      };
+      const worktreeHtml = worktreeEligible && received.dispatch_id ? `
+        <details class="worktree-action" data-key="${esc(tKey)}:worktree-ops" ${expandedKeys.has(tKey + ':worktree-ops') ? 'open' : ''}>
+          <summary>工作副本操作</summary>
+          <div class="worktree-actions">
+            ${worktreePanel('merge')}
+            ${worktreePanel('discard')}
+          </div>
+        </details>` : '';
       const codexBubble = `
         <div class="msg-row ${executorOnRight ? 'from-right' : 'from-left'}">
           <div class="msg-col ${executorOnRight ? 'exec-right-col' : 'codex-col'}">
@@ -1972,6 +2021,7 @@ function render(focusedTurn?: Turn, cohort = computeMultiTaskCohort(state.sessio
         (received === latest && (received.worker_running || received.status === 'running')) || replyDrafts.has(parent));
       return `<div class="round-pair${finishing ? ' finishing-turn' : ''}" data-executor="${executor}">${agBubble}${codexBubble}
         ${handoffHtml}
+        ${worktreeHtml}
         ${parent && received.conversation_id ? questionCards(received, !!owned) : ''}
         ${composing ? `<form class="reply-compose" data-parent="${esc(parent)}">
           <textarea rows="2" required data-editor="reply:${esc(parent)}" maxlength="1000000" aria-label="回复本轮" placeholder="写下给执行器的回复…"></textarea>
@@ -2918,6 +2968,85 @@ async function sendHandoff(button: HTMLButtonElement): Promise<void> {
   }
 }
 
+function worktreeTurn(dispatch: string) {
+  return state.sessions?.find(s => s.session_id === selectedSid)?.turns.find(t => t.dispatch_id === dispatch);
+}
+
+function worktreeDraft(dispatch: string, op: WorktreeOp): WorktreeDraft {
+  const key = `${dispatch}:${op}`;
+  let draft = worktreeDrafts.get(key);
+  if (!draft) {
+    draft = {error:'', sending:false, done:''};
+    worktreeDrafts.set(key, draft);
+  }
+  return draft;
+}
+
+async function callWorktreeTool(op: WorktreeOp, dispatch: string, conversation: string, dryRun: boolean,
+                                 token = ''): Promise<WorktreePreview> {
+  const args = {dispatch_id:dispatch, conversation_id:conversation, dry_run:dryRun, confirm_token:token};
+  const tool = op === 'merge' ? 'merge_monitor_worktree' : 'discard_monitor_worktree';
+  type WorktreeResult = {worktree_receipt?: WorktreePreview; error?: string};
+  let result: WorktreeResult | undefined;
+  if (isWebMode) {
+    const response = await fetch(`/api/worktree/${op}`, {method:'POST',
+      headers:{'Content-Type':'application/json',
+        'X-Monitor-Action': op === 'merge' ? 'worktree_merge' : 'worktree_discard'},
+      body:JSON.stringify(args)});
+    result = await response.json();
+    if (!response.ok) throw Error(result?.error || '工作副本操作失败，请重试');
+  } else {
+    if (!app || !connected) throw Error('面板尚未连接，请稍后重试');
+    const response = await app.callServerTool({name:tool, arguments:args});
+    result = response.structuredContent as WorktreeResult;
+    if (response.isError) throw Error(result?.error || '工作副本操作失败，请重试');
+  }
+  if (!result?.worktree_receipt) throw Error(result?.error || '工作副本操作失败，请重试');
+  return result.worktree_receipt;
+}
+
+async function previewWorktree(op: WorktreeOp, dispatch: string): Promise<void> {
+  const turn = worktreeTurn(dispatch);
+  if (!turn?.conversation_id) return;
+  const draft = worktreeDraft(dispatch, op);
+  if (draft.sending) return;
+  draft.sending = true;
+  draft.error = '';
+  draft.done = '';
+  draft.preview = undefined;
+  render();
+  try {
+    draft.preview = await callWorktreeTool(op, dispatch, turn.conversation_id, true);
+  } catch (error) {
+    draft.error = error instanceof Error ? error.message : String(error);
+  } finally {
+    draft.sending = false;
+    render();
+  }
+}
+
+async function confirmWorktree(op: WorktreeOp, dispatch: string): Promise<void> {
+  const turn = worktreeTurn(dispatch);
+  const draft = worktreeDraft(dispatch, op);
+  const token = draft.preview?.confirm_token;
+  if (!turn?.conversation_id || !token || draft.sending) return;
+  draft.sending = true;
+  draft.error = '';
+  render();
+  try {
+    await callWorktreeTool(op, dispatch, turn.conversation_id, false, token);
+    draft.preview = undefined;
+    draft.done = op === 'merge' ? '已合并到源分支。' : '已清理工作副本。';
+    lastFingerprint = '';
+    void pollNow();
+  } catch (error) {
+    draft.error = error instanceof Error ? error.message : String(error);
+  } finally {
+    draft.sending = false;
+    render();
+  }
+}
+
 function wireControls(): void {
   const feed = document.getElementById('chat-feed');
   document.addEventListener?.('selectionchange', () => {
@@ -3046,6 +3175,17 @@ function wireControls(): void {
   const codexIcon = document.getElementById('route-codex-icon');
   if (codexIcon) codexIcon.innerHTML = MINI_OPENAI_SVG;
   document.addEventListener?.('click', event => {
+    const worktreeOp = (event.target as Element).closest<HTMLButtonElement>('[data-worktree-op]');
+    if (worktreeOp) {
+      void previewWorktree(worktreeOp.dataset.worktreeOp as WorktreeOp, worktreeOp.dataset.worktreeDispatch || '');
+      return;
+    }
+    const worktreeConfirm = (event.target as Element).closest<HTMLButtonElement>('[data-worktree-confirm]');
+    if (worktreeConfirm) {
+      void confirmWorktree(worktreeConfirm.dataset.worktreeConfirm as WorktreeOp,
+        worktreeConfirm.dataset.worktreeDispatch || '');
+      return;
+    }
     const handoff = (event.target as Element).closest<HTMLButtonElement>('[data-handoff-target]');
     if (handoff) { void sendHandoff(handoff); return; }
     const stop = (event.target as Element).closest<HTMLButtonElement>('[data-stop-job]');

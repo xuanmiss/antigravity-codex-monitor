@@ -586,3 +586,34 @@
 .handoff-targets button:disabled { opacity: .45; cursor: default; }
 .handoff-action small { color: var(--ink-2); font: 11px/1.5 var(--sans); }
 .handoff-action [role=alert] { margin: 0; color: var(--crimson); font: 12px/1.5 var(--sans); overflow-wrap: anywhere; }
+
+/* Confirmed managed-worktree merge/discard */
+.worktree-action { margin: 2px 0 4px; padding: 2px 0; }
+.worktree-action > summary {
+  width: fit-content; color: var(--ink-2); font: 11px/1.6 var(--sans); cursor: pointer;
+  list-style: none; padding: 1px 0;
+}
+.worktree-action > summary::-webkit-details-marker { display: none; }
+.worktree-action > summary::before { content: '⌥ '; }
+.worktree-action > summary:hover { color: var(--ink); text-decoration: underline; }
+.worktree-actions {
+  display: flex; flex-wrap: wrap; gap: 8px; margin-top: 5px; padding: 8px;
+  border: 1px dashed var(--border); border-radius: 9px; background: var(--surface-subtle);
+}
+.worktree-op { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.worktree-op > button {
+  color: var(--ink); background: var(--surface); border: 1px solid var(--border); border-radius: 6px;
+  padding: 4px 10px; font: 600 11px/1.5 var(--sans); cursor: pointer; white-space: nowrap;
+}
+.worktree-op > button:hover { border-color: var(--clay); }
+.worktree-op > button:disabled { opacity: .45; cursor: default; }
+.worktree-op > button[data-worktree-confirm='discard'] { color: var(--crimson); border-color: var(--crimson-soft); }
+.worktree-op > small { color: var(--ink-2); font: 11px/1.5 var(--sans); }
+.worktree-op > small.worktree-blocked { color: var(--amber); }
+.worktree-op > small.worktree-done { color: var(--sage); }
+.worktree-op > [role=alert] { margin: 0; color: var(--crimson); font: 12px/1.5 var(--sans); overflow-wrap: anywhere; }
+.worktree-diffstat {
+  flex-basis: 100%; margin: 0; padding: 6px 8px; max-height: 150px; overflow: auto;
+  border-radius: 7px; background: var(--code-bg); color: var(--ink-2);
+  font: 10.5px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere;
+}

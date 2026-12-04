@@ -15,6 +15,7 @@ import model_catalog
 import conversation_delete
 import routing
 import updates
+import worktree_ops
 from state_payload import _fit_state, _payload_size, event_page, turn_text_page, MAX_PAYLOAD_BYTES
 import dashboard_server as dashboard_server_loader
 from mcp.types import CallToolResult, TextContent
@@ -167,6 +168,14 @@ HANDOFF_TOOL = "handoff_monitor_dispatch"
 if len("mcp_antigravity-codex-monitor_monitor_" + HANDOFF_TOOL) > 64:
     raise ValueError("Monitor handoff tool exceeds the host name limit")
 
+MERGE_WORKTREE_TOOL = "merge_monitor_worktree"
+if len("mcp_antigravity-codex-monitor_monitor_" + MERGE_WORKTREE_TOOL) > 64:
+    raise ValueError("Monitor worktree merge tool exceeds the host name limit")
+
+DISCARD_WORKTREE_TOOL = "discard_monitor_worktree"
+if len("mcp_antigravity-codex-monitor_monitor_" + DISCARD_WORKTREE_TOOL) > 64:
+    raise ValueError("Monitor worktree discard tool exceeds the host name limit")
+
 
 @mcp.tool(name=STEER_TOOL, title="运行中纠偏", meta={"ui": {"visibility": ["model", "app"]}},
           description="Send a short correction or extra instruction to a running Codex app-server dispatch without restarting it. Reuse steer_id when retrying the same message. Live steer requires a running Codex app-server turn; Codex exec, Claude, DSH and finished dispatches reject it. If delivery is unknown, do not resend automatically.")
@@ -199,6 +208,43 @@ def handoff_monitor_dispatch(source_dispatch_id: str, target_executor: str, inst
     except (ValueError, OSError, sqlite3.Error) as exc:
         return CallToolResult(content=[TextContent(type="text", text=str(exc))],
                               structuredContent={"error": str(exc), "code": getattr(exc, "code", "handoff_failed")},
+                              isError=True)
+
+
+@mcp.tool(name=MERGE_WORKTREE_TOOL, title="合并工作副本", meta=APP_ONLY_META,
+          description="Preview or confirm merging a Monitor-managed worktree back into its source branch. Preview with dry_run=true first, then pass its short-lived confirm_token with dry_run=false. The source must be a clean named branch and all worktree edits must be committed. A failed merge preserves the worktree and commits for retry.")
+def merge_monitor_worktree(dispatch_id: str, conversation_id: str = "", dry_run: bool = True,
+                           confirm_token: str = "") -> CallToolResult:
+    try:
+        receipt = worktree_ops.merge_monitor_worktree(dispatch_id, conversation_id,
+                                                      dry_run=dry_run, confirm_token=confirm_token)
+        if dry_run:
+            text = "可以合并" if receipt.get("ready") else (receipt.get("reason") or "当前不可合并")
+        else:
+            text = "已合并工作副本"
+        return CallToolResult(content=[TextContent(type="text", text=text)],
+                              structuredContent={"worktree_receipt": receipt})
+    except (ValueError, OSError, sqlite3.Error) as exc:
+        return CallToolResult(content=[TextContent(type="text", text=str(exc))],
+                              structuredContent={"error": str(exc),
+                                                 "code": getattr(exc, "code", "worktree_failed")},
+                              isError=True)
+
+
+@mcp.tool(name=DISCARD_WORKTREE_TOOL, title="清理工作副本", meta=APP_ONLY_META,
+          description="Preview or confirm discarding a Monitor-managed worktree. Preview with dry_run=true first, then pass its short-lived confirm_token with dry_run=false. Active leases, running or pending dispatches block discard; uncommitted or unmerged work is reported as a warning. A discarded worktree cannot be recreated by an old dispatch on the same lane.")
+def discard_monitor_worktree(dispatch_id: str, conversation_id: str = "", dry_run: bool = True,
+                             confirm_token: str = "") -> CallToolResult:
+    try:
+        receipt = worktree_ops.discard_monitor_worktree(dispatch_id, conversation_id,
+                                                        dry_run=dry_run, confirm_token=confirm_token)
+        text = ("可以清理" if receipt.get("can_discard") else "当前不可清理") if dry_run else "已清理工作副本"
+        return CallToolResult(content=[TextContent(type="text", text=text)],
+                              structuredContent={"worktree_receipt": receipt})
+    except (ValueError, OSError, sqlite3.Error) as exc:
+        return CallToolResult(content=[TextContent(type="text", text=str(exc))],
+                              structuredContent={"error": str(exc),
+                                                 "code": getattr(exc, "code", "worktree_failed")},
                               isError=True)
 
 

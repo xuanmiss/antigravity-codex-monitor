@@ -7,6 +7,7 @@ import dsh_control
 import workspace_names
 import legacy_dispatch
 import run_models
+import worktree_ops
 from rollout_compat import is_user_context, legacy_item, message_text
 from state_payload import _fit_state, event_page, turn_text_page, MAX_PAYLOAD_BYTES
 
@@ -1311,15 +1312,17 @@ class DashboardHandler(BaseHTTPRequestHandler):
         action = {"/api/conversation/delete": "delete", "/api/dispatch/stop": "stop",
                   "/api/dispatch/continue": "continue", "/api/dispatch/question/reply": "question_reply",
                   "/api/dispatch/steer": "steer", "/api/dispatch/handoff": "handoff",
+                  "/api/worktree/merge": "worktree_merge", "/api/worktree/discard": "worktree_discard",
                   "/api/update/install": "update", "/api/update/dismiss": "update"}.get(self.path)
         reply_action = action in ("continue", "question_reply", "steer", "handoff")
+        json_error = reply_action or action in ("worktree_merge", "worktree_discard")
         if not action:
             self.send_error(404)
             return
         if (self.headers.get("Origin") != "http://" + self.headers["Host"]
                 or self.headers.get("X-Monitor-Action") != action
                 or self.headers.get_content_type() != "application/json"):
-            if reply_action:
+            if json_error:
                 self.update_json({"error": "请求来源、动作或内容类型无效", "code": "forbidden", "conflicts": []}, 403)
             else:
                 self.send_error(403)
@@ -1377,6 +1380,17 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     expected_source_revision=data.get("expected_source_revision", ""))
                 result = {"dispatch_receipt": receipt,
                           "followup_artifact": receipt_filename(receipt["dispatch_id"]), "requested": True}
+            elif action in ("worktree_merge", "worktree_discard"):
+                dispatch = routing.identity(data.get("dispatch_id"))
+                with routing.connection() as db:
+                    owner = db.execute("SELECT conversation FROM jobs WHERE id=?", (dispatch,)).fetchone() if db else None
+                if not owner or data.get("conversation_id", owner[0]) != owner[0]:
+                    raise ValueError("当前对话找不到该派单")
+                operation = (worktree_ops.merge_monitor_worktree if action == "worktree_merge"
+                             else worktree_ops.discard_monitor_worktree)
+                receipt = operation(dispatch, owner[0], dry_run=bool(data.get("dry_run", True)),
+                                    confirm_token=data.get("confirm_token", ""))
+                result = {"worktree_receipt": receipt, "requested": True}
             elif action == "stop":
                 result = stop_dispatch(data.get("dispatch_id"), data.get("run_token"), "")
             elif action == "delete":
@@ -1388,7 +1402,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 result = updates.update_result(updates.monitor.acknowledge, data.get("from_version"), data.get("to_version"))
         except (OSError, ValueError, sqlite3.Error) as exc:
             result = {"error": str(exc)}
-            if reply_action:
+            if json_error:
                 result.update(code=getattr(exc, "code", action + "_failed"), conflicts=getattr(exc, "conflicts", []))
         self.update_json(result)
 

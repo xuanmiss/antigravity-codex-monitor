@@ -197,6 +197,14 @@ def connection(write=False):
                 dispatch_id TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,
                 source_dispatch_id TEXT NOT NULL, source_executor TEXT NOT NULL,
                 instruction TEXT NOT NULL DEFAULT '')""")
+            # Confirmed worktree merge/discard coordination. These are additive side
+            # tables and deliberately do not consume a schema version.
+            db.execute("""CREATE TABLE IF NOT EXISTS worktree_reservations (
+                resource_key TEXT PRIMARY KEY, op TEXT NOT NULL, conversation TEXT NOT NULL,
+                token TEXT NOT NULL, created_ms INTEGER NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS worktree_dispositions (
+                resource_key TEXT PRIMARY KEY, status TEXT NOT NULL, conversation TEXT NOT NULL,
+                updated_ms INTEGER NOT NULL, detail TEXT NOT NULL DEFAULT '{}')""")
             db.execute("CREATE INDEX IF NOT EXISTS job_scope ON jobs(conversation,status,created)")
         else:
             db.execute("BEGIN")
@@ -374,6 +382,10 @@ def claim_job_resources(db, job, plan=None, *, handing_off=""):
                  and workspace.paths_overlap(path, row["path"])]
     if conflicts:
         raise ResourceConflictError(conflicts)
+    # A confirmed merge/discard reserves its worktree before touching Git. Never
+    # plan a dispatch into a reserved or already discarded checkout.
+    import worktree_ops
+    worktree_ops.ensure_worktree_available(db, job, plan)
     key = "workspace:" + workspace.canonical_key(path)
     db.execute("""DELETE FROM resource_leases WHERE dispatch_id=? AND attempt_id IS ?
         AND kind='workspace' AND (resource_key!=? OR access_mode!=?)""", (job["id"], job["attempt_id"], key, access))
@@ -830,6 +842,20 @@ def handoff_monitor_dispatch(source_dispatch_id, target_executor, instruction=""
                   trace_extra={"handoff_source_dispatch": source,
                                "handoff_source_executor": parent["executor"]})
         return _dispatch_receipt(db, conversation, child_id, replayed=False)
+
+
+def merge_monitor_worktree(dispatch_id, conversation_id="", dry_run=True, confirm_token=""):
+    """Preview or confirm merging a managed worktree into its source branch."""
+    import worktree_ops
+    return worktree_ops.merge_monitor_worktree(dispatch_id, conversation_id,
+                                                dry_run=dry_run, confirm_token=confirm_token)
+
+
+def discard_monitor_worktree(dispatch_id, conversation_id="", dry_run=True, confirm_token=""):
+    """Preview or confirm discarding a managed worktree and its ledger rows."""
+    import worktree_ops
+    return worktree_ops.discard_monitor_worktree(dispatch_id, conversation_id,
+                                                  dry_run=dry_run, confirm_token=confirm_token)
 
 
 def _touch_interaction(db, dispatch):
