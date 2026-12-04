@@ -58,7 +58,8 @@ def edit_event(events, index):
 
 def save(job, trace, status="running", *, native_session=None):
     events = trace.get("events")
-    data = {k: v for k, v in trace.items() if k not in ("_text_question", "_ack_forwarded", "_last_assistant_text")}
+    data = {k: v for k, v in trace.items() if k not in (
+        "_text_question", "_claude_questions", "_ack_forwarded", "_last_assistant_text")}
     attempt = job["attempt_id"]
     stamp = routing.now_ms()
     if isinstance(events, EventJournal):
@@ -212,7 +213,8 @@ def dsh_command(cwd, env):
 
 def run_dsh(job, trace, diagnostics, control=None):
     cwd = dispatch_workspace.workspace_path(job["cwd"])
-    env = {**routing.codex_environment(), "ANTIGRAVITY_MONITOR_DSH_EFFORT": job["effort"]}
+    effort = "xhigh" if job["effort"] == "max" else job["effort"]
+    env = {**routing.codex_environment(), "ANTIGRAVITY_MONITOR_DSH_EFFORT": effort}
     sandbox = routing.dispatch_sandbox(job["mode"])
     args = [*dsh_command(cwd, env), "headless"]
     if os.environ.get("ANTIGRAVITY_MONITOR_DSH_STORED_AUTH") == "1":
@@ -341,6 +343,8 @@ def run_codex(job, trace, diagnostics):
     cli = routing.executable("codex")
     if not cli:
         raise ValueError("找不到 Codex 启动程序")
+    if job["effort"] == "max":
+        job = dict(job, effort="xhigh")
     if os.environ.get("ANTIGRAVITY_MONITOR_CODEX_TRANSPORT") != "exec":
         import codex_app_server
         return codex_app_server.run(cli, job, trace, diagnostics, sys.modules[__name__])
@@ -412,7 +416,7 @@ def run_codex(job, trace, diagnostics):
     return "completed" if code == 0 else "failed"
 
 
-def dsh_handoff(job, trace):
+def native_handoff(job, trace):
     # DSH and Claude Code bind a native session to its original cwd. Start its writable successor
     # in the checkout with the conversation's prior prompts and answers, without editing native history.
     executor = job.get("executor") or "dsh"
@@ -437,6 +441,9 @@ def dsh_handoff(job, trace):
     trace["events"].append(dict(kind="commentary", ts="", text=f"已在 Git 工作副本新开 {label} 会话，接续原会话的任务和回复。"))
     prompt = f"以下是原会话记录。本轮在当前 Git 工作副本内工作，历史项目路径对应副本中的同一位置。\n{history}\n\n本轮任务\n{job['prompt']}"
     return dict(job, resume="", prompt=prompt)
+
+
+dsh_handoff = native_handoff
 
 
 class Cancelled(Exception):
@@ -494,7 +501,7 @@ def main(job_id, attempt=None):
             if native_dir and native_dir != Path(workdir):
                 trace["source_workdir"] = str(native_dir)
                 if job["executor"] in ("dsh", "claude"):
-                    job = dsh_handoff(job, trace)
+                    job = native_handoff(job, trace)
             save(job, trace)
             job = dict(job)
             if job["executor"] == "codex" and not job["resume"]:

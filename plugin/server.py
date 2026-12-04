@@ -114,16 +114,17 @@ def _state_error(exc):
 @mcp.tool(
     name="open_codex_monitor",
     title="antigravity-codex-monitor",
-    description="Open or restore the current conversation monitor. Submit prompt and a fresh dispatch_id for each requested run, even for identical work after switching executor. Reuse an ID only to recover the same submission; check dispatch_receipt for its actual executor and status. Include cwd when available. A new conversation starts with the sole detected executor, or waits for a panel choice if both are detected. Choose effort for each dispatch or resume: low for mechanical work, medium for everyday tasks, high for difficult changes, xhigh for critical algorithms or concurrency. Optional codex_speed (fast, standard or inherit) applies to this Codex task only. Omit codex_model unless the user or their explicit routing rule supplies the exact Codex model ID and overrides are enabled. Never guess an ID from speed or cost. Pass the current Antigravity conversation_id on submission and route changes, including inside call_mcp_tool.Arguments. The hook also binds the host conversation when available. For pending or running receipts follow the codex-worker Skill: arm a host one-shot schedule whose Prompt starts with 'Monitor-Dispatch: <actual dispatch_id>'; the bundled hook delivers status to this conversation.",
+    description="Open or restore the current conversation monitor. Submit prompt and a fresh dispatch_id for each requested run, even for identical work after switching executor. Reuse an ID only to recover the same submission; check dispatch_receipt for its actual executor and status. Include cwd when available. A new conversation starts with the sole detected executor, or waits for a panel choice if multiple are detected. Choose effort for each dispatch or resume: low for mechanical work, medium for everyday tasks, high for difficult changes, xhigh for critical algorithms or concurrency, or max for Claude Code (runs as xhigh on Codex and DSH). Optional claude_model sets the exact Claude Code model ID for this dispatch only. Optional codex_speed (fast, standard or inherit) applies to this Codex task only. Omit codex_model unless the user or their explicit routing rule supplies the exact Codex model ID and overrides are enabled. Never guess an ID from speed or cost. Pass the current Antigravity conversation_id on submission and route changes, including inside call_mcp_tool.Arguments. The hook also binds the host conversation when available. For pending or running receipts follow the codex-worker Skill: arm a host one-shot schedule whose Prompt starts with 'Monitor-Dispatch: <actual dispatch_id>'; the bundled hook delivers status to this conversation.",
     meta=PANE_META,
 )
 def open_codex_monitor(session_id: str = "", dispatch_id: str = "", conversation_id: str = "", prompt: str = "",
                        cwd: str = "", mode: str = "write", effort: str = "medium",
                        resume_session_id: str = "", codex_speed: str | None = None,
-                       codex_model: str | None = None) -> CallToolResult:
+                       codex_model: str | None = None, claude_model: str | None = None) -> CallToolResult:
     if prompt:
         return _route_result(lambda: routing.prepare(conversation_id, dispatch_id, prompt, cwd, mode,
-                                                     effort, resume_session_id, codex_speed, codex_model), conversation_id, cwd=cwd)
+                                                     effort, resume_session_id, codex_speed, codex_model,
+                                                     claude_model=claude_model), conversation_id, cwd=cwd)
     try:
         context = _panel_context(conversation_id, cwd)
         state = _compact_state(session_id=session_id, dispatch_id=dispatch_id, opened_at_ms=int(time.time() * 1000),
@@ -141,14 +142,15 @@ def open_codex_monitor(session_id: str = "", dispatch_id: str = "", conversation
 
 
 @mcp.tool(name="continue_monitor_dispatch", title="回复并继续", meta={"ui": {"visibility": ["model", "app"]}},
-          description="Continue the latest finished parent dispatch in its native session and original executor. Reuse the child dispatch_id when retrying the same reply.")
+          description="Continue the latest finished parent dispatch in its native session and original executor. Reuse the child dispatch_id when retrying the same reply. Optional claude_model sets the Claude Code model for this run only. The max effort runs as xhigh on Codex and DSH.")
 def continue_monitor_dispatch(parent_dispatch_id: str, reply: str, dispatch_id: str = "", conversation_id: str = "",
                               expected_parent_revision: str = "", origin: str = "agent", effort: str | None = None,
-                              codex_speed: str | None = None, codex_model: str | None = None) -> CallToolResult:
+                              codex_speed: str | None = None, codex_model: str | None = None,
+                              claude_model: str | None = None) -> CallToolResult:
     child = dispatch_id or uuid.uuid4().hex
     return _route_result(lambda: routing.continue_dispatch(conversation_id, parent_dispatch_id, child, reply,
         expected_parent_revision=expected_parent_revision, origin=origin, effort=effort, codex_speed=codex_speed,
-        codex_model=codex_model), conversation_id, focus_dispatch_id=child)
+        codex_model=codex_model, claude_model=claude_model), conversation_id, focus_dispatch_id=child)
 
 
 QUESTION_REPLY_TOOL = "reply_to_monitor_question"

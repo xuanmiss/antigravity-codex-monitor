@@ -796,13 +796,14 @@ class DispatchTests(unittest.TestCase):
                         else:
                             os.environ[variable] = configured
                         expected = (configured or "full-access") if mode == "write" else "read-only"
-                        job = dict(id="job", prompt="task", cwd=self.cwd, mode=mode, effort="low",
+                        job = dict(id="job", prompt="task", cwd=self.cwd, mode=mode, effort="max",
                                    codex_speed="fast", resume=resume)
                         with patch.object(dispatch_worker, "CODEX_MODEL", ""), patch.object(subprocess, "Popen") as launcher:
                             launcher.return_value.__enter__.return_value.wait.return_value = 0
                             dispatch_worker.run_codex(job, {"events": []}, None)
                             args = launcher.call_args.args[0]
                             self.assertEqual(args[args.index("-Sandbox" if os.name == "nt" else "--sandbox") + 1], expected)
+                            self.assertEqual(args[args.index("-Effort" if os.name == "nt" else "--effort") + 1], "xhigh")
                             self.assertNotIn("-Model" if os.name == "nt" else "--model", args)
                             self.assertEqual(launcher.call_args.kwargs["cwd"], self.cwd)
                         with patch.object(dispatch_worker, "save"):
@@ -811,6 +812,7 @@ class DispatchTests(unittest.TestCase):
                             self.assertEqual(args[args.index("--permission-mode") + 1],
                                              "danger-full-access" if expected == "full-access" else expected)
                             self.assertEqual(args[args.index("--approval-policy") + 1], "never")
+                            self.assertEqual(self.spawn.call_args.kwargs["env"]["ANTIGRAVITY_MONITOR_DSH_EFFORT"], "xhigh")
 
     def test_dsh_stored_auth_only_applies_when_enabled_for_monitor(self):
         job = dict(id="job", prompt="task", cwd=self.cwd, mode="read-only", resume="", effort="medium")
@@ -1010,7 +1012,7 @@ class DispatchTests(unittest.TestCase):
         self.assertIsNone(dispatch_status.summary("A", "job")["attempt_id"])
         routing.set_speed("A", "fast", "job")
         with routing.connection() as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 11)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 12)
         self.assertEqual(routing.context_state("A")["pending_choice"]["codex_speed"], "fast")
         routing.choose("A", "codex", "job")
         self.assertEqual(dashboard_server.build_state()["sessions"][0]["turns"][0]["codex_speed"], "fast")

@@ -18,6 +18,7 @@ import run_models
 
 ROOT = pathlib.Path(__file__).resolve().parent
 EXECUTORS = ("codex", "dsh", "claude")
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
 CODEX_SPEEDS = ("inherit", "fast", "standard")
 
 
@@ -157,6 +158,17 @@ def connection(write=False):
                           ((NEW.executor IS NOT NULL AND NEW.executor <> 'codex') OR (NEW.status = 'running' AND NEW.launch_codex_model IS NULL))
                         BEGIN SELECT RAISE(ABORT, 'invalid explicit Codex model dispatch'); END""")
                 db.execute("PRAGMA user_version=11")
+            if db.execute("PRAGMA user_version").fetchone()[0] < 12:
+                columns = {row["name"] for row in db.execute("PRAGMA table_info(jobs)")}
+                if "requested_claude_model" not in columns:
+                    db.execute("ALTER TABLE jobs ADD COLUMN requested_claude_model TEXT")
+                for name, operation in (("insert", "INSERT"), ("update", "UPDATE OF requested_claude_model, executor, status")):
+                    db.execute(f"""CREATE TRIGGER IF NOT EXISTS jobs_claude_model_{name} BEFORE {operation} ON jobs
+                        WHEN NEW.requested_claude_model <> '' AND
+                          ((NEW.executor IS NOT NULL AND NEW.executor <> 'claude') OR
+                           (NEW.status = 'running' AND NEW.executor IS NULL))
+                        BEGIN SELECT RAISE(ABORT, 'invalid explicit Claude model dispatch'); END""")
+                db.execute("PRAGMA user_version=12")
             db.execute("CREATE INDEX IF NOT EXISTS job_scope ON jobs(conversation,status,created)")
         else:
             db.execute("BEGIN")
@@ -456,6 +468,8 @@ def start_job(db, job_id, executor, *, retry=False, handing_off=""):
     if updates.monitor.local_state()["reload_required"]:
         raise ValueError("Monitor 已更新，请重新加载 Monitor MCP 后用原派单编号重试。")
     job = db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+    if job["requested_claude_model"] and executor != "claude":
+        raise ValueError("本单指定了 Claude 模型，请切换到 Claude 或移除模型参数。")
     freeze_model(db, job, executor, retry)
     if not job["parent_dispatch_id"]:
         check_resume(db, job["conversation"], job["resume"], executor)
@@ -526,16 +540,17 @@ class ParentRevisionError(ValueError):
 
 
 def continue_dispatch(conversation, parent_dispatch_id, dispatch_id, reply, *, expected_parent_revision="",
-                      origin="agent", effort=None, codex_speed=None, codex_model=None):
+                      origin="agent", effort=None, codex_speed=None, codex_model=None, claude_model: str | None = None):
     reap_interrupted()
     with connection(True) as db:
         return _continue_dispatch_in_tx(db, conversation, parent_dispatch_id, dispatch_id, reply,
             expected_parent_revision=expected_parent_revision, origin=origin, effort=effort,
-            codex_speed=codex_speed, codex_model=codex_model)
+            codex_speed=codex_speed, codex_model=codex_model, claude_model=claude_model)
 
 
 def _continue_dispatch_in_tx(db, conversation, parent_dispatch_id, dispatch_id, reply, *, expected_parent_revision="",
-                             origin="agent", effort=None, codex_speed=None, codex_model=None, from_question=False):
+                             origin="agent", effort=None, codex_speed=None, codex_model=None, claude_model=None,
+                             from_question=False):
     import dispatch_status
     identity(conversation)
     identity(parent_dispatch_id)
@@ -544,19 +559,20 @@ def _continue_dispatch_in_tx(db, conversation, parent_dispatch_id, dispatch_id, 
         raise ValueError("请提供非空回复，最多 1,000,000 个字符")
     if origin not in ("agent", "panel"):
         raise ValueError("无效的续跑来源")
-    if effort is not None and effort not in ("low", "medium", "high", "xhigh"):
+    if effort is not None and effort not in EFFORTS:
         raise ValueError("无效的推理档位")
     if codex_speed is not None and codex_speed not in CODEX_SPEEDS:
         raise ValueError("无效的 Codex 速度")
     codex_model = normalize_model(codex_model)
+    claude_model = normalize_model(claude_model)
     parent = db.execute("SELECT * FROM jobs WHERE id=? AND conversation=?",
                         (parent_dispatch_id, conversation)).fetchone()
     if not parent:
         raise ValueError("当前对话找不到该父派单")
     effort = effort or parent["effort"]
-    spec = (conversation, parent_dispatch_id, reply, origin, effort, codex_speed, codex_model)
+    spec = (conversation, parent_dispatch_id, reply, origin, effort, codex_speed, codex_model, claude_model)
     old = db.execute("""SELECT conversation,parent_dispatch_id,prompt,origin,effort,requested_speed,
-                        requested_codex_model FROM jobs WHERE id=?""", (dispatch_id,)).fetchone()
+                        requested_codex_model,requested_claude_model FROM jobs WHERE id=?""", (dispatch_id,)).fetchone()
     if old:
         if tuple(old) != spec:
             raise ValueError("该派单 ID 已用于其他请求，请使用新的 dispatch_id")
@@ -581,8 +597,8 @@ def _continue_dispatch_in_tx(db, conversation, parent_dispatch_id, dispatch_id, 
     # produces the same structured lease conflict as any other dispatch.
     stamp = now_ms()
     db.execute("""INSERT INTO jobs (conversation,parent_dispatch_id,prompt,origin,effort,requested_speed,
-        requested_codex_model,id,cwd,mode,resume,status,created,updated,panel_notified)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,'pending',?,?,?)""",
+        requested_codex_model,requested_claude_model,id,cwd,mode,resume,status,created,updated,panel_notified)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'pending',?,?,?)""",
         (*spec, dispatch_id, cwd, parent["mode"], session, stamp, stamp, int(origin == "agent")))
     # Reserve the exact resources and launch once. If the finishing parent still owns the
     # connection, the child waits for its terminal commit before opening the native session.
@@ -970,10 +986,12 @@ def failed_before_launch(raw_trace):
     return message.startswith("Command '['git', '-C', ") and "'worktree', 'add', '--detach'" in message
 
 
-def prepare(conversation, job_id, prompt, cwd, mode="write", effort="medium", resume="", codex_speed=None, codex_model=None):
+def prepare(conversation, job_id, prompt, cwd, mode="write", effort="medium", resume="", codex_speed=None,
+            codex_model=None, claude_model: str | None = None):
     identity(conversation)
     identity(job_id)
     codex_model = normalize_model(codex_model)
+    claude_model = normalize_model(claude_model)
     if codex_speed is not None and codex_speed not in CODEX_SPEEDS:
         raise ValueError("无效的 Codex 速度")
     if resume:
@@ -984,7 +1002,7 @@ def prepare(conversation, job_id, prompt, cwd, mode="write", effort="medium", re
         raise ValueError("工作目录须为绝对路径")
     if cwd and not pathlib.Path(cwd).is_dir():
         raise ValueError("找不到任务工作目录")
-    if mode not in ("write", "read-only") or effort not in ("low", "medium", "high", "xhigh"):
+    if mode not in ("write", "read-only") or effort not in EFFORTS:
         raise ValueError("无效的任务模式或推理档位")
     cwd = str(pathlib.Path(cwd).resolve()) if cwd else ""
     # Version probes can start external programs. They must not hold the job ledger's write lock.
@@ -992,8 +1010,9 @@ def prepare(conversation, job_id, prompt, cwd, mode="write", effort="medium", re
     unhealthy = {key for key in EXECUTORS if key not in available and discover_executable(key)}
     reap_interrupted()
     with launch_transaction(job_id) as db:
-        spec = (conversation, prompt, cwd, mode, effort, resume, codex_model)
-        old = db.execute("SELECT conversation,prompt,cwd,mode,effort,resume,requested_codex_model,status,executor,trace,parent_dispatch_id,requested_speed FROM jobs WHERE id=?",
+        spec = (conversation, prompt, cwd, mode, effort, resume, codex_model, claude_model)
+        old = db.execute("""SELECT conversation,prompt,cwd,mode,effort,resume,requested_codex_model,
+                         requested_claude_model,status,executor,trace,parent_dispatch_id,requested_speed FROM jobs WHERE id=?""",
                          (job_id,)).fetchone()
         if old:
             input_speed = db.execute("SELECT speed FROM dispatch_inputs WHERE id=?", (job_id,)).fetchone()
@@ -1010,8 +1029,9 @@ def prepare(conversation, job_id, prompt, cwd, mode="write", effort="medium", re
                 return _dispatch_receipt(db, conversation, job_id, replayed=True)
         else:
             stamp = now_ms()
-            db.execute("""INSERT INTO jobs (id,conversation,prompt,cwd,mode,effort,resume,requested_codex_model,status,created,updated,requested_speed)
-                          VALUES (?,?,?,?,?,?,?,?,'pending',?,?,?)""", (job_id, *spec, stamp, stamp, codex_speed))
+            db.execute("""INSERT INTO jobs (id,conversation,prompt,cwd,mode,effort,resume,requested_codex_model,
+                          requested_claude_model,status,created,updated,requested_speed)
+                          VALUES (?,?,?,?,?,?,?,?,?,'pending',?,?,?)""", (job_id, *spec, stamp, stamp, codex_speed))
             db.execute("INSERT INTO dispatch_inputs(id,speed) VALUES (?,?)", (job_id, codex_speed))
         route = saved_executor(db, conversation)
         if route in unhealthy:

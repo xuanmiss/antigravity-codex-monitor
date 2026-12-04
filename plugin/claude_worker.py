@@ -1,9 +1,11 @@
 """Run and project Claude Code CLI headless dispatches."""
 from contextlib import nullcontext
+import math
 import os
 from pathlib import Path
 import json
 import queue
+import stat
 import subprocess
 import tempfile
 import time
@@ -11,6 +13,7 @@ import time
 import dsh_control
 import dsh_file_changes
 import dispatch_workspace
+import executables
 from interaction_io import stdout_queue
 import routing
 
@@ -22,8 +25,8 @@ MAX_DIFF_CHARS = 16000
 
 
 def claude_command(cli, job, sandbox):
-    args = [cli, "-p", "--output-format", "stream-json", "--verbose", "--effort", job["effort"]]
-    model = os.environ.get("ANTIGRAVITY_MONITOR_CLAUDE_MODEL", "").strip()
+    args = [*executables.claude_command(cli), "-p", "--output-format", "stream-json", "--verbose", "--effort", job["effort"]]
+    model = job.get("requested_claude_model") or os.environ.get("ANTIGRAVITY_MONITOR_CLAUDE_MODEL", "").strip()
     if model:
         args += ["--model", model]
     if job.get("resume"):
@@ -76,17 +79,20 @@ def _tool_result_text(content):
 
 def _snapshot_existing(file_path, workdir):
     if not isinstance(file_path, str) or not file_path:
-        return False, ""
+        return False, False, ""
     candidate = Path(file_path)
     if not candidate.is_absolute() and workdir:
         candidate = Path(workdir) / candidate
     try:
         st = candidate.stat()
-        if not candidate.is_file() or st.st_size > MAX_SNAPSHOT_BYTES:
-            return candidate.exists(), ""
-        return True, candidate.read_text(encoding="utf-8", errors="replace")
     except OSError:
-        return False, ""
+        return False, False, ""
+    if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_SNAPSHOT_BYTES:
+        return True, False, ""
+    try:
+        return True, True, candidate.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return True, False, ""
 
 
 def _build_file_change(pending, workdir):
@@ -110,7 +116,7 @@ def _build_file_change(pending, workdir):
         kind = "update" if existed else "add"
         before = pending.get("before", "")
         after = args.get("content")
-        if isinstance(after, str) and (not existed or before != ""):
+        if isinstance(after, str) and (not existed or pending["readable"]):
             diff = dsh_file_changes.diff_text(before, after)
     elif tool == "NotebookEdit":
         kind = "update"
@@ -140,14 +146,38 @@ def _extract_tokens(usage):
     return tokens
 
 
+def _question_items(items):
+    questions = []
+    if not isinstance(items, list):
+        return questions
+    for item in items:
+        if not isinstance(item, dict) or not isinstance(item.get("question"), str) or not item["question"].strip():
+            continue
+        options = item.get("options")
+        questions.append({
+            "id": str(len(questions) + 1),
+            "question": item["question"],
+            "header": item["header"] if isinstance(item.get("header"), str) else "",
+            "options": [
+                {"label": opt["label"], "description": opt["description"] if isinstance(opt.get("description"), str) else ""}
+                for opt in (options if isinstance(options, list) else [])
+                if isinstance(opt, dict) and isinstance(opt.get("label"), str) and opt["label"].strip()
+            ],
+            "multiSelect": item.get("multiSelect") is True,
+            "allow_free_text": True,
+        })
+    return questions
+
+
 def project_claude_event(trace, record, stamp, *, detect_final=True, edit_event=None, capture_final=None):
     kind = record.get("type")
+    is_top = not record.get("parent_tool_use_id")
     changed = False
     if kind == "system":
         subtype = record.get("subtype")
-        if subtype == "init":
-            if record.get("session_id"):
-                trace["session_id"] = record["session_id"]
+        if subtype == "init" and is_top:
+            if isinstance(record.get("session_id"), str) and record["session_id"]:
+                trace.setdefault("session_id", record["session_id"])
             if isinstance(record.get("model"), str) and record["model"]:
                 trace["model"] = record["model"]
             return True
@@ -157,12 +187,11 @@ def project_claude_event(trace, record, stamp, *, detect_final=True, edit_event=
         message = record.get("message")
         if not isinstance(message, dict):
             return False
-        if isinstance(message.get("model"), str) and message["model"] and not record.get("parent_tool_use_id"):
+        if isinstance(message.get("model"), str) and message["model"] and is_top:
             trace["model"] = message["model"]
         content = message.get("content")
         if not isinstance(content, list):
             return False
-        is_top = not record.get("parent_tool_use_id")
         for block in content:
             if not isinstance(block, dict):
                 continue
@@ -178,19 +207,22 @@ def project_claude_event(trace, record, stamp, *, detect_final=True, edit_event=
                     changed = True
             elif btype == "tool_use":
                 call_id = block.get("id")
-                if not call_id:
-                    continue
-                if any(ev.get("call_id") == call_id for ev in trace["events"]):
+                if call_id and any(ev.get("call_id") == call_id for ev in trace["events"]):
                     continue
                 name = str(block.get("name") or "tool")
                 args = block.get("input") if isinstance(block.get("input"), dict) else {}
+                if is_top and name == "AskUserQuestion" and (questions := _question_items(args.get("questions"))):
+                    trace["_claude_questions"] = questions
+                    trace.pop("_text_question", None)
+                    changed = True
+                if not call_id:
+                    continue
                 cmd, is_shell = _tool_summary(name, args)
                 if name in WRITE_TOOLS:
                     pending = {"tool": name, "input": args}
                     if name == "Write":
-                        existed, before = _snapshot_existing(args.get("file_path"), trace.get("workdir"))
-                        pending["existed"] = existed
-                        pending["before"] = before
+                        existed, readable, before = _snapshot_existing(args.get("file_path"), trace.get("workdir"))
+                        pending.update(existed=existed, readable=readable, before=before)
                     trace.setdefault("pending_files", {})[call_id] = pending
                 trace["events"].append({
                     "kind": "command", "call_id": call_id, "tool": name,
@@ -260,16 +292,22 @@ def project_claude_event(trace, record, stamp, *, detect_final=True, edit_event=
             trace["tokens"] = tokens
         failed = bool(record.get("is_error")) or record.get("subtype") != "success"
         trace["reason"] = "error" if failed else "completed"
-        if failed and not trace["final_message"]:
-            errs = record.get("errors")
-            if isinstance(errs, list) and errs:
-                trace["events"].append({"kind": "commentary", "ts": "", "text": "\n".join(str(e) for e in errs)})
-        if detect_final and capture_final is not None and not failed:
+        if failed and (errs := record.get("errors") or record.get("error")):
+            text = "\n".join(map(str, errs)) if isinstance(errs, list) else str(errs)
+            trace["events"].append({"kind": "commentary", "ts": "", "text": text})
+        if detect_final and capture_final is not None and not failed and not trace.get("_claude_questions"):
             capture_final(trace, record)
         trace["last_event_ms"] = stamp
         return True
 
     return False
+
+
+def _read_stdout(stream):
+    # The reader owns the pipe. Closing it from the worker can block on a
+    # buffered read while a descendant still has the write end open.
+    with stream:
+        yield from stream
 
 
 def run_claude(job, trace, diagnostics, control, worker_mod):
@@ -280,6 +318,10 @@ def run_claude(job, trace, diagnostics, control, worker_mod):
     env = routing.codex_environment()
     sandbox = routing.dispatch_sandbox(job["mode"])
     args = claude_command(cli, job, sandbox)
+    try:
+        timeout = float(env.get("ANTIGRAVITY_MONITOR_CLAUDE_TIMEOUT_S", "0"))
+    except ValueError:
+        timeout = 0
 
     with (tempfile.TemporaryFile() as task,
           (nullcontext(control) if control else dsh_control.live_run()) as (_, flag)):
@@ -304,23 +346,48 @@ def run_claude(job, trace, diagnostics, control, worker_mod):
             errors="replace",
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         ) as child, dsh_control.watch(child, flag) as stopped:
-            lines = stdout_queue(child.stdout)
+            lines = stdout_queue(_read_stdout(child.stdout))
+            child.stdout = None
+            deadline = time.monotonic() + timeout if 0 < timeout and math.isfinite(timeout) else math.inf
             next_poll = 0
             cancelled = False
+            timed_out = False
             published_session = False
+            init_seen = False
+            exit_drain_at = None
+            drain_remaining = None
             while True:
-                if time.monotonic() >= next_poll:
-                    next_poll = time.monotonic() + 0.12
+                now = time.monotonic()
+                if exit_drain_at is None and child.poll() is not None:
+                    # Give the reader a short interval to enqueue the last output.
+                    exit_drain_at = now + 0.12
+                if exit_drain_at is None and now >= deadline:
+                    dsh_control.stop_tree(child)
+                    trace["events"].append({"kind": "commentary", "ts": "", "text": f"Claude Code 运行超过 {timeout:g} 秒，已中止。"})
+                    timed_out = True
+                    break
+                if now >= next_poll:
+                    next_poll = now + 0.12
                     if job.get("attempt_id") and routing.attempt_cancelled(job["id"], job["attempt_id"]):
                         cancelled = True
                         dsh_control.stop_tree(child)
                         break
+                if exit_drain_at is not None and now >= exit_drain_at and drain_remaining is None:
+                    # Bound the drain even if a descendant keeps writing.
+                    drain_remaining = lines.qsize()
+                if drain_remaining == 0:
+                    break
+                wait_s = min(0.12, deadline - now) if exit_drain_at is None else 0.12
                 try:
-                    line = lines.get(timeout=0.12)
+                    line = lines.get(timeout=wait_s)
                 except queue.Empty:
                     continue
+                if drain_remaining is not None:
+                    drain_remaining -= 1
                 if line is None:
-                    break
+                    if exit_drain_at is not None:
+                        break
+                    continue
                 if not line.lstrip().startswith("{"):
                     continue
                 try:
@@ -329,20 +396,23 @@ def run_claude(job, trace, diagnostics, control, worker_mod):
                     continue
                 if not isinstance(record, dict):
                     continue
-                session = record.get("session_id")
-                if isinstance(session, str) and session and not published_session:
-                    if job.get("resume") and session != job["resume"]:
-                        raise ValueError("Claude Code 返回的原生会话与派单不符")
-                    if record.get("type") == "system" and record.get("subtype") == "init":
+                if not record.get("parent_tool_use_id"):
+                    if not init_seen and record.get("type") == "system" and record.get("subtype") == "init":
+                        init_seen = True
                         actual = record.get("cwd")
                         try:
                             correct = isinstance(actual, str) and cwd.samefile(actual)
-                        except OSError:
+                        except (OSError, ValueError):
                             correct = False
                         if not correct:
                             raise ValueError(f"Claude Code 启动目录与派单不符：期望 {cwd}，实际 {actual}")
-                    worker_mod.publish_session(job, trace, session)
-                    published_session = True
+                    session = record.get("session_id")
+                    if isinstance(session, str) and session:
+                        if job.get("resume") and session != job["resume"]:
+                            raise ValueError("Claude Code 返回的原生会话与派单不符")
+                        if not published_session:
+                            worker_mod.publish_session(job, trace, session)
+                            published_session = True
                 if project_claude_event(
                     trace,
                     record,
@@ -355,8 +425,16 @@ def run_claude(job, trace, diagnostics, control, worker_mod):
                     worker_mod.save(job, trace)
             code = child.wait()
             if job.get("attempt_id"):
+                questions = trace.pop("_claude_questions", None)
                 question = trace.pop("_text_question", None)
-                if question:
+                if questions:
+                    routing.record_question(
+                        job["conversation"], job["id"], attempt_id=job["attempt_id"],
+                        kind="user_input", source="text", source_event_key="ask-user-question",
+                        reply_route="continue_session", questions=questions,
+                        native_session_id=trace.get("session_id"),
+                    )
+                elif question:
                     routing.record_question(
                         job["conversation"], job["id"], attempt_id=job["attempt_id"],
                         kind="text_question", source="text", source_event_key="final-text",
@@ -365,5 +443,9 @@ def run_claude(job, trace, diagnostics, control, worker_mod):
                     )
                 routing.close_open_questions_for_attempt(job["id"], job["attempt_id"], keep_text_for_continue=True)
     if cancelled or stopped.is_set() or trace.get("reason") in ("aborted", "cancelled"):
+        return "aborted"
+    if timed_out:
+        return "failed"
+    if code in (130, 137, 143, -1073741510, 3221225786) or code < 0:
         return "aborted"
     return "completed" if code == 0 and trace.get("reason") == "completed" else "failed"

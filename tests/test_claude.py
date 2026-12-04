@@ -55,13 +55,40 @@ if log_file:
 def emit(obj):
     print(json.dumps(obj), flush=True)
 
-emit({"type": "system", "subtype": "init", "cwd": cwd, "session_id": sid, "model": "claude-sonnet-4-6"})
+if prompt == "BAD_RESUME":
+    sid = "unexpected-session"
+if prompt in ("BAD_INIT_CWD", "SUBAGENT"):
+    emit({"type": "assistant", "session_id": "subagent-session" if prompt == "SUBAGENT" else sid,
+          "parent_tool_use_id": "sub-call" if prompt == "SUBAGENT" else None,
+          "message": {"content": [{"type": "text", "text": "Before init"}]}})
+    if prompt == "SUBAGENT":
+        emit({"type": "system", "subtype": "init", "cwd": str(Path(cwd).parent),
+              "session_id": "subagent-session", "parent_tool_use_id": "sub-call"})
+emit({"type": "system", "subtype": "init", "cwd": str(Path(cwd).parent) if prompt == "BAD_INIT_CWD" else cwd,
+      "session_id": sid, "model": "claude-sonnet-4-6"})
 
 if "SLEEP_FOREVER" in prompt:
     time.sleep(60)
     sys.exit(0)
 
-if "ASK_QUESTION" in prompt:
+if prompt in ("EXIT_ERROR", "EXIT_143"):
+    print("fake Claude stderr", file=sys.stderr, flush=True)
+    sys.exit(2 if prompt == "EXIT_ERROR" else 143)
+
+if prompt == "KEEP_STDOUT":
+    import subprocess
+    subprocess.Popen([sys.executable, "-c", "import time; time.sleep(5)"],
+                     stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    emit({"type": "result", "subtype": "success", "result": "Final output before exit"})
+    sys.exit(0)
+
+if prompt in ("ASK_QUESTION", "ASK_STRUCTURED"):
+    if prompt == "ASK_STRUCTURED":
+        emit({"type": "assistant", "session_id": sid, "message": {"content": [
+            {"type": "tool_use", "id": "ask-1", "name": "AskUserQuestion", "input": {
+                "questions": [{"header": "方案", "question": "请选择哪种方案？", "multiSelect": True,
+                               "options": [{"label": "A", "description": "第一种"}, {"label": "B"}]}]}},
+        ]}})
     emit({
         "type": "assistant",
         "session_id": sid,
@@ -135,23 +162,38 @@ class ClaudeUnitTests(unittest.TestCase):
         self.claude_dir = self.root / "claude_home"
         self.workdir = self.root / "work"
         self.workdir.mkdir()
-        self.fake_claude = self.root / ("claude.py" if os.name == "nt" else "claude")
-        self.fake_claude.write_text(FAKE_CLAUDE_BODY.replace("/usr/bin/env python3", sys.executable), encoding="utf-8")
-        self.fake_claude.chmod(0o755)
+        if os.name == "nt":
+            (self.root / "fake_claude.py").write_text(FAKE_CLAUDE_BODY, encoding="utf-8")
+            self.fake_claude = self.root / "claude.cmd"
+            self.fake_claude.write_text('@"%TEST_PYTHON%" "%~dp0fake_claude.py" %*\n', encoding="ascii")
+        else:
+            self.fake_claude = self.root / "claude"
+            self.fake_claude.write_text(FAKE_CLAUDE_BODY.replace("/usr/bin/env python3", sys.executable), encoding="utf-8")
+            self.fake_claude.chmod(0o755)
         env = patch.dict(
             os.environ,
             {
                 "CODEX_HOME": str(self.codex_dir),
                 "CLAUDE_CONFIG_DIR": str(self.claude_dir),
                 "ANTIGRAVITY_MONITOR_CLAUDE_PATH": str(self.fake_claude),
+                "ANTIGRAVITY_MONITOR_CLAUDE_MODEL": "",
+                "ANTIGRAVITY_MONITOR_CLAUDE_TIMEOUT_S": "",
                 "ANTIGRAVITY_MONITOR_PYTHON": sys.executable,
                 "ANTIGRAVITY_MONITOR_VERIFY_READ_ONLY": "0",
+                "ANTIGRAVITY_MONITOR_WRITE_SANDBOX": "full-access",
                 "CLAUDECODE": "1",
                 "CLAUDE_CODE_ENTRYPOINT": "claude-vscode",
+                "TEST_PYTHON": sys.executable,
             },
         )
         env.start()
         self.addCleanup(env.stop)
+        dashboard = patch.multiple(
+            dashboard_server, CODEX_HOME=self.codex_dir, STATE_DB=self.codex_dir / "state_missing.sqlite",
+            SESSIONS_DIR=self.codex_dir / "sessions", DISPATCH_LOG=self.codex_dir / "codex-worker-dispatches.json",
+        )
+        dashboard.start()
+        self.addCleanup(dashboard.stop)
         executables.refresh()
         self.addCleanup(executables.refresh)
 
@@ -166,17 +208,24 @@ class ClaudeUnitTests(unittest.TestCase):
             time.sleep(0.1)
         self.fail(f"Timed out waiting for job {job_id}")
 
+    def _dispatch(self, prompt, job_id="job", **kwargs):
+        with patch.object(routing, "executable", side_effect=lambda k: str(self.fake_claude) if k == "claude" else None):
+            routing.prepare("chat", job_id, prompt, str(self.workdir), **kwargs)
+        return self._wait_job(job_id)
+
     def test_executables_discovers_claude_and_strips_claudecode_in_env(self):
-        with patch.dict(os.environ, {"PATH": ""}, clear=False):
+        with patch.dict(os.environ, {"PATH": "", "ANTIGRAVITY_MONITOR_CLAUDE_TIMEOUT_S": "30"}):
             env = codex_paths.codex_environment()
             self.assertNotIn("CLAUDECODE", env)
             self.assertNotIn("CLAUDE_CODE_ENTRYPOINT", env)
             self.assertEqual(env["CLAUDE_CONFIG_DIR"], str(self.claude_dir))
+            self.assertEqual(env["ANTIGRAVITY_MONITOR_CLAUDE_TIMEOUT_S"], "30")
             info = executables.probe("claude")
             self.assertTrue(info["available"], info)
             self.assertIn("2.1.335", info["version"])
 
-        # Also test nvm + macOS Claude-3p discovery without override
+    @unittest.skipIf(os.name == "nt", "POSIX nvm and macOS application paths")
+    def test_discovers_nvm_and_macos_claude(self):
         with patch.dict(os.environ, {"PATH": ""}, clear=True), \
                 patch.object(Path, "home", return_value=self.root):
             executables.refresh()
@@ -196,6 +245,74 @@ class ClaudeUnitTests(unittest.TestCase):
                 app_claude.write_text("#!/bin/sh\necho '2.1.335'\n", encoding="utf-8")
                 app_claude.chmod(0o755)
                 self.assertEqual(executables.executable("claude"), str(app_claude))
+
+    def test_claude_command_permission_modes_model_and_effort(self):
+        common = [str(self.fake_claude), "-p", "--output-format", "stream-json", "--verbose", "--effort", "max"]
+        job = dict(effort="max", requested_claude_model="request-model", resume="session-1")
+        prefix = [*common, "--model", "request-model", "--resume", "session-1"]
+        cases = (
+            ("read-only", "read-only", ["--permission-mode", "plan", "--disallowedTools",
+                                        "Edit,MultiEdit,Write,NotebookEdit", "--permission-prompts", "none"]),
+            ("write", "full-access", ["--permission-mode", "bypassPermissions", "--allow-dangerously-skip-permissions"]),
+            ("write", "workspace-write", ["--permission-mode", "acceptEdits", "--allowedTools",
+                "Read,Edit,Write,MultiEdit,NotebookEdit,Glob,Grep,Bash,WebFetch,WebSearch", "--permission-prompts", "none"]),
+        )
+        with patch.dict(os.environ, ANTIGRAVITY_MONITOR_CLAUDE_MODEL="env-model"):
+            for mode, sandbox, flags in cases:
+                with self.subTest(sandbox=sandbox):
+                    self.assertEqual(claude_worker.claude_command(self.fake_claude, dict(job, mode=mode), sandbox),
+                                     prefix + flags)
+            self.assertEqual(claude_worker.claude_command(self.fake_claude, {"effort": "max"}, "full-access"),
+                             [*common, "--model", "env-model", *cases[1][2]])
+        self.assertEqual(claude_worker.claude_command(self.fake_claude, {"effort": "max"}, "full-access"),
+                         common + cases[1][2])
+
+    def test_windows_claude_shims_bypass_batch_and_resolve_absolute_node(self):
+        shim = self.root / "npm prefix" / "claude.cmd"
+        package = shim.parent / "node_modules/@anthropic-ai/claude-code"
+        (package / "bin").mkdir(parents=True)
+        entry = package / "cli.js"
+        entry.touch()
+        native = package / "bin/claude.exe"
+        node = shim.parent / "node.exe"
+        (self.workdir / "node.exe").touch()
+        self.addCleanup(os.chdir, Path.cwd())
+        os.chdir(self.workdir)
+        with patch.object(sys, "platform", "win32"), patch.dict(os.environ, {"PATH": "."}, clear=True), \
+                patch.object(executables.platform, "machine", return_value="AMD64"):
+            shim.write_text(r'@node "%dp0%\node_modules\@anthropic-ai\claude-code\cli.js" %*', encoding="ascii")
+            with self.assertRaisesRegex(ValueError, "安全启动"):
+                executables.claude_command(shim)
+            with patch.dict(os.environ, ANTIGRAVITY_MONITOR_CLAUDE_PATH=str(shim)):
+                with self.assertRaisesRegex(ValueError, "安全启动"):
+                    executables.claude_command(shim)
+            node.touch()
+            self.assertEqual(executables.claude_command(shim), [str(node), str(entry)])
+            with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, b"2.1.335", b"")) as run:
+                self.assertTrue(executables._probe("claude", str(shim))["available"])
+            self.assertEqual(run.call_args.args[0], [str(node), str(entry), "--version"])
+            self.assertEqual(run.call_args.kwargs["cwd"], str(PLUGIN))
+
+            batch = shim.with_suffix(".bat")
+            batch.write_text(r'@"%~dp0node_modules\@anthropic-ai\claude-code\bin\claude.exe" %*', encoding="ascii")
+            native.touch()
+            self.assertEqual(executables.claude_command(batch), [str(native)])
+            native.unlink()
+            optional = package.parent / "claude-code-win32-x64" / "claude.exe"
+            optional.parent.mkdir()
+            optional.touch()
+            self.assertEqual(executables.claude_command(batch), [str(optional)])
+            local = shim.parent / "node_modules/.bin/claude.cmd"
+            local.parent.mkdir()
+            local.write_text(r'@"%dp0%\..\@anthropic-ai\claude-code\bin\claude.exe" %*', encoding="ascii")
+            self.assertTrue(Path(executables.claude_command(local)[0]).samefile(optional))
+
+            shim.write_text("@echo custom", encoding="ascii")
+            with self.assertRaisesRegex(ValueError, "ANTIGRAVITY_MONITOR_CLAUDE_PATH"):
+                executables.claude_command(shim)
+            self.assertEqual(executables.claude_command(shim, allow_custom=True), [str(shim)])
+            with patch.dict(os.environ, ANTIGRAVITY_MONITOR_CLAUDE_PATH=str(shim)):
+                self.assertEqual(executables.claude_command(shim), [str(shim)])
 
     def test_project_claude_event_lifecycle_diffs_subagents_and_tokens(self):
         target = self.workdir / "note.txt"
@@ -283,28 +400,141 @@ class ClaudeUnitTests(unittest.TestCase):
         self.assertEqual(trace["final_message"], "All done")
         self.assertEqual(trace["tokens"], {"scope": "turn", "input": 90, "cached": 30, "output": 20, "total": 110})
 
-    def test_routing_db_trigger_rejects_codex_model_on_claude(self):
+    def test_failed_result_errors_are_kept_with_assistant_text(self):
+        for payload, expected in (({"errors": ["first", "second"]}, "first\nsecond"),
+                                  ({"error": "error detail"}, "error detail")):
+            with self.subTest(payload=payload):
+                trace = {"events": [], "_last_assistant_text": "Partial answer"}
+                claude_worker.project_claude_event(trace, {"type": "result", "is_error": True, **payload}, 100)
+                self.assertEqual(trace["final_message"], "Partial answer")
+                self.assertEqual(trace["reason"], "error")
+                self.assertEqual(trace["events"], [{"kind": "commentary", "ts": "", "text": expected}])
+
+    def test_empty_write_and_notebook_edit_diffs(self):
+        (self.workdir / "empty.txt").touch()
+        trace = {"events": [], "workdir": str(self.workdir)}
+        blocks = [
+            dict(type="tool_use", id="write", name="Write", input={"file_path": "empty.txt", "content": "new\n"}),
+            dict(type="tool_use", id="notebook", name="NotebookEdit",
+                 input={"notebook_path": "sheet.ipynb", "old_source": "before\n", "new_source": "after\n"}),
+            dict(type="tool_use", id="new-cell", name="NotebookEdit",
+                 input={"notebook_path": "sheet.ipynb", "new_source": "new cell\n"}),
+        ]
+        claude_worker.project_claude_event(trace, {"type": "assistant", "message": {"content": blocks}}, 100)
+        results = [dict(type="tool_result", tool_use_id=block["id"]) for block in blocks]
+        claude_worker.project_claude_event(trace, {"type": "user", "message": {"content": results}}, 200)
+        changes = [event["changes"][0] for event in trace["events"] if event["kind"] == "file_change"]
+        self.assertEqual([(change["path"], change["kind"]) for change in changes],
+                         [("empty.txt", "update"), ("sheet.ipynb", "update"), ("sheet.ipynb", "update")])
+        self.assertIn("+new", changes[0]["diff"])
+        self.assertIn("-before\n+after", changes[1]["diff"])
+        self.assertIn("+new cell", changes[2]["diff"])
+
+    def test_migrate_v10_to_v12_and_guard_executor_models(self):
+        insert = """INSERT INTO jobs (id,conversation,prompt,cwd,mode,effort,resume,executor,status,created,updated,
+                    {column}) VALUES (?, 'chat', 'hi', '', 'write', 'low', '', ?, 'completed', 1, 1, ?)"""
         with routing.connection(True) as db:
+            for operation in ("insert", "update"):
+                db.execute(f"DROP TRIGGER jobs_claude_model_{operation}")
+                db.execute(f"DROP TRIGGER jobs_model_{operation}")
+            db.execute("ALTER TABLE jobs DROP COLUMN requested_claude_model")
+            db.execute("PRAGMA user_version=10")
+            db.execute(insert.format(column="requested_codex_model"), ("legacy", "codex", "gpt-5"))
+        with routing.connection(True) as db:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 12)
+            self.assertEqual(tuple(db.execute(
+                "SELECT requested_codex_model,requested_claude_model FROM jobs WHERE id='legacy'").fetchone()),
+                ("gpt-5", None))
+            for model, executor in (("codex", "claude"), ("claude", "codex"), ("claude", "dsh")):
+                with self.subTest(model=model, executor=executor), self.assertRaises(sqlite3.IntegrityError):
+                    db.execute(insert.format(column=f"requested_{model}_model"), ("invalid", executor, "custom-model"))
+            db.execute(insert.format(column="requested_claude_model"), ("claude", "claude", "custom-model"))
             with self.assertRaises(sqlite3.IntegrityError):
-                db.execute(
-                    """INSERT INTO jobs(id,conversation,prompt,cwd,mode,effort,resume,executor,status,
-                       created,updated,requested_codex_model) VALUES('j1','c1','hi','','write','low','','claude','running',1,1,'gpt-5')"""
-                )
+                db.execute("UPDATE jobs SET executor='codex' WHERE id='claude'")
+
+    def test_init_cwd_is_validated_after_session_publication(self):
+        row = self._dispatch("BAD_INIT_CWD")
+        self.assertEqual(row["status"], "failed")
+        self.assertEqual(row["native_session_id"], "claude-sess-001")
+        self.assertIn("启动目录与派单不符", json.dumps(self._events("job"), ensure_ascii=False))
+
+    def _events(self, job_id):
+        with routing.connection() as db:
+            rows = db.execute("SELECT event FROM job_events WHERE job_id=? ORDER BY seq", (job_id,))
+            return [json.loads(row[0]) for row in rows]
+
+    def test_resume_rejects_mismatch_and_accepts_subagent_before_init(self):
+        self.assertEqual(self._dispatch("first")["status"], "completed")
+        with patch.object(routing, "executable", return_value=str(self.fake_claude)):
+            routing.continue_dispatch("chat", "job", "mismatch", "BAD_RESUME")
+            mismatch = self._wait_job("mismatch")
+            self.assertEqual(mismatch["status"], "failed")
+            self.assertIsNone(mismatch["native_session_id"])
+            self.assertIn("原生会话与派单不符", json.dumps(self._events("mismatch"), ensure_ascii=False))
+            routing.continue_dispatch("chat", "job", "good", "SUBAGENT", claude_model="child-model")
+            self.assertTrue(routing.continue_dispatch("chat", "job", "good", "SUBAGENT",
+                                                      claude_model="child-model")["replayed"])
+            with self.assertRaisesRegex(ValueError, "已用于其他请求"):
+                routing.continue_dispatch("chat", "job", "good", "SUBAGENT", claude_model="other-model")
+        good = self._wait_job("good")
+        self.assertEqual(good["status"], "completed")
+        self.assertEqual(good["requested_claude_model"], "child-model")
+        self.assertEqual(good["native_session_id"], "claude-sess-001")
+        self.assertEqual(json.loads(good["trace"])["session_id"], "claude-sess-001")
+
+    def test_nonzero_exit_stderr_and_abort_code(self):
+        self.assertEqual(self._dispatch("EXIT_ERROR")["status"], "failed")
+        self.assertIn("fake Claude stderr", [event.get("text") for event in self._events("job")])
+        self.assertEqual(self._dispatch("EXIT_143", "interrupted")["status"], "aborted")
+
+    def test_configured_watchdog_stops_claude(self):
+        with patch.dict(os.environ, ANTIGRAVITY_MONITOR_CLAUDE_TIMEOUT_S="0.5"):
+            self.assertEqual(self._dispatch("SLEEP_FOREVER")["status"], "failed")
+        self.assertIn("超过 0.5 秒", json.dumps(self._events("job"), ensure_ascii=False))
+
+    def test_exited_child_drains_result_while_grandchild_keeps_stdout_open(self):
+        job = dict(effort="low", mode="write", cwd=str(self.workdir), prompt="KEEP_STDOUT")
+        trace = {"events": []}
+        # Bypass the supervisor so the grandchild can keep the pipe open after the CLI exits.
+        with patch.object(routing, "executable", return_value=str(self.fake_claude)), \
+                patch.object(claude_worker.dsh_control, "command", side_effect=lambda args, flag: args), \
+                patch.object(dispatch_worker, "save"), patch.object(dispatch_worker, "publish_session"), \
+                tempfile.TemporaryFile() as diagnostics:
+            start = time.monotonic()
+            self.assertEqual(claude_worker.run_claude(job, trace, diagnostics, None, dispatch_worker), "completed")
+            self.assertLess(time.monotonic() - start, 4)
+        self.assertEqual(trace["final_message"], "Final output before exit")
+
+    def test_ask_user_question_records_one_form_for_continuation(self):
+        row = self._dispatch("ASK_STRUCTURED")
+        self.assertEqual(row["status"], "completed")
+        self.assertNotIn("_claude_questions", json.loads(row["trace"]))
+        with routing.connection() as db:
+            question, = db.execute("SELECT * FROM questions WHERE dispatch_id='job'").fetchall()
+            self.assertEqual((question["kind"], question["source"], question["source_event_key"],
+                              question["reply_route"], question["state"]),
+                             ("user_input", "text", "ask-user-question", "continue_session", "open"))
+            item, = json.loads(question["payload_json"])
+            self.assertEqual((item["question"], item["header"], item["multiSelect"]), ("请选择哪种方案？", "方案", True))
+            self.assertEqual(item["options"], [{"label": "A", "description": "第一种"}, {"label": "B", "description": ""}])
 
     def test_end_to_end_dispatch_resume_question_cancel_and_delete(self):
         args_log = self.root / "args.json"
         with patch.dict(os.environ, {"FAKE_CLAUDE_ARGS_LOG": str(args_log), "FAKE_CLAUDE_SID": "claude-sess-e2e"}):
             with patch.object(routing, "executable", side_effect=lambda k: str(self.fake_claude) if k == "claude" else None):
-                receipt = routing.prepare("conv-1", "disp-1", "Write hello.txt", str(self.workdir), "write", "high")
+                receipt = routing.prepare("conv-1", "disp-1", "Write hello.txt", str(self.workdir), "write", "max",
+                                          claude_model=" request-model ")
                 self.assertEqual(receipt["executor"], "claude")
                 self.assertEqual(receipt["status"], "running")
 
             row = self._wait_job("disp-1")
             self.assertEqual(row["status"], "completed")
+            self.assertEqual(row["requested_claude_model"], "request-model")
             logged = json.loads(args_log.read_text(encoding="utf-8"))
             self.assertFalse(logged["claudecode_present"])
             self.assertIn("--effort", logged["args"])
-            self.assertIn("high", logged["args"])
+            self.assertIn("max", logged["args"])
+            self.assertEqual(logged["args"][logged["args"].index("--model") + 1], "request-model")
             self.assertIn("bypassPermissions", logged["args"])
             self.assertTrue((self.workdir / "hello.txt").is_file())
 
@@ -320,9 +550,11 @@ class ClaudeUnitTests(unittest.TestCase):
                 self.assertEqual(cont["executor"], "claude")
             row2 = self._wait_job("disp-2")
             self.assertEqual(row2["status"], "completed")
+            self.assertIsNone(row2["requested_claude_model"])
             logged2 = json.loads(args_log.read_text(encoding="utf-8"))
             self.assertIn("--resume", logged2["args"])
             self.assertIn("claude-sess-e2e", logged2["args"])
+            self.assertNotIn("--model", logged2["args"])
 
             # Verify dashboard state + model/effort labels
             state = dashboard_server.build_state(limit=10, conversation="conv-1")
@@ -332,7 +564,7 @@ class ClaudeUnitTests(unittest.TestCase):
             s1, s2 = by_id["disp-1"], by_id["disp-2"]
             self.assertEqual(s1["executor"], "claude")
             self.assertEqual(s1["direction"], "ag_to_claude")
-            self.assertEqual(s1["turns"][0]["effort"], "high")
+            self.assertEqual(s1["turns"][0]["effort"], "max")
             self.assertEqual(s1["turns"][0]["tokens"]["total"], 200)
             self.assertEqual(s2["turns"][0]["effort"], "low")
             self.assertTrue(s2["turns"][0]["pending_questions"])

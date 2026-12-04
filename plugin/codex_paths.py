@@ -40,7 +40,7 @@ def codex_environment():
     # host's namespace are part of the dispatch environment.
     settings = {"ANTIGRAVITY_SCRATCH_DIR", *("ANTIGRAVITY_MONITOR_" + suffix for suffix in (
         "CODEX_PATH", "DSH_PATH", "CLAUDE_PATH", "CODEX_MODEL", "CODEX_MODEL_POLICY", "CODEX_TRANSPORT",
-        "DSH_EFFORT", "DSH_STORED_AUTH", "CLAUDE_MODEL", "PYTHON", "VERIFY_READ_ONLY", "WRITE_SANDBOX"))}
+        "DSH_EFFORT", "DSH_STORED_AUTH", "CLAUDE_MODEL", "CLAUDE_TIMEOUT_S", "PYTHON", "VERIFY_READ_ONLY", "WRITE_SANDBOX"))}
     blocked = {"CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"}
     env = {key: os.environ[key] for key in os.environ
            if key not in blocked and ("ANTIGRAVITY" not in key.upper() or key.upper() in settings)}

@@ -273,21 +273,63 @@ def codex_command(path, *, allow_custom=False):
             if (root / binary).is_file():
                 return [str(root / binary)]
     entry = package / "bin/codex.js"
+    if entry.is_file() and (node := _windows_node(shim)):
+        return [str(node), str(entry)]
+    raise ValueError("找不到与 npm Codex 配套的安全启动程序")
+
+
+def _windows_node(shim):
     # npm either colocates Node with its shim or uses a separately installed runtime.
     # Never pass a bare program name or a relative PATH entry to CreateProcess.
-    if entry.is_file():
-        folders = [shim.parent]
-        if nvm := absolute(os.environ.get("NVM_SYMLINK")):
-            folders.append(nvm)
-        for key in ("ProgramW6432", "ProgramFiles"):
-            if folder := absolute(os.environ.get(key)):
-                folders.append(folder / "nodejs")
-        folders.extend(path for part in os.environ.get('PATH', '').split(os.pathsep) if (path := absolute(part)))
-        for folder in folders:
-            node = folder / "node.exe"
-            if node.is_file():
-                return [str(node), str(entry)]
-    raise ValueError("找不到与 npm Codex 配套的安全启动程序")
+    folders = [shim.parent]
+    if nvm := absolute(os.environ.get("NVM_SYMLINK")):
+        folders.append(nvm)
+    for key in ("ProgramW6432", "ProgramFiles"):
+        if folder := absolute(os.environ.get(key)):
+            folders.append(folder / "nodejs")
+    folders.extend(path for part in os.environ.get("PATH", "").split(os.pathsep) if (path := absolute(part)))
+    for folder in folders:
+        node = folder / "node.exe"
+        if node.is_file():
+            return node
+    return None
+
+
+def claude_command(path, *, allow_custom=False):
+    """Resolve a Windows npm shim without running its batch code."""
+    shim = Path(path)
+    if sys.platform != "win32" or shim.suffix.lower() not in (".cmd", ".bat"):
+        return [str(shim)]
+    if not shim.is_absolute():
+        raise ValueError("Claude Code 启动程序须为绝对路径")
+    with shim.open("rb") as stream:
+        source = stream.read(16385)
+    pattern = (r'"([^"\r\n]*[\\/]@anthropic-ai[\\/]claude-code[\\/]'
+               r'(?:bin[\\/]claude\.exe|cli\.js|cli-wrapper\.cjs))"')
+    refs = re.findall(pattern, os.fsdecode(source), re.I) if len(source) <= 16384 else []
+    if not refs:
+        if allow_custom or absolute(os.environ.get("ANTIGRAVITY_MONITOR_CLAUDE_PATH")) == shim:
+            return [str(shim)]
+        raise ValueError("自定义批处理入口请通过 ANTIGRAVITY_MONITOR_CLAUDE_PATH 指定")
+    machine = platform.machine().lower()
+    arch = {"amd64": "x64", "x86_64": "x64", "arm64": "arm64", "aarch64": "arm64"}.get(machine)
+    for ref in refs:
+        ref = re.sub(r"^%(?:~dp0|dp0%)[\\/]?", lambda _: str(shim.parent) + os.sep, ref, flags=re.I)
+        entry = Path(ref.replace("\\", os.sep))
+        if not entry.is_absolute():
+            continue
+        package = entry.parent.parent if entry.suffix.lower() == ".exe" else entry.parent
+        binaries = [package / "bin/claude.exe"]
+        if arch:
+            variant = f"claude-code-win32-{arch}/claude.exe"
+            binaries[:0] = [package / "node_modules/@anthropic-ai" / variant, package.parent / variant]
+        for binary in binaries:
+            if binary.is_file():
+                return [str(binary)]
+        for script in (entry, package / "cli.js", package / "cli-wrapper.cjs"):
+            if script.suffix.lower() != ".exe" and script.is_file() and (node := _windows_node(shim)):
+                return [str(node), str(script)]
+    raise ValueError("找不到与 npm Claude Code 配套的安全启动程序")
 
 
 _version_cache = {}
@@ -296,10 +338,12 @@ _version_locks = {name: Lock() for name in ("codex", "dsh", "claude")}
 
 def _probe(name, path):
     try:
-        command = codex_command(path) if name == "codex" else [path]
+        command = {"codex": codex_command, "claude": claude_command}.get(name)
+        args = command(path) if command else [path]
         env = {k: v for k, v in os.environ.items() if k not in ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT")}
-        result = subprocess.run([*command, "--version"], stdin=subprocess.DEVNULL, capture_output=True,
-                                env=env, timeout=8, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        result = subprocess.run([*args, "--version"], stdin=subprocess.DEVNULL, capture_output=True,
+                                cwd=str(Path(__file__).resolve().parent), env=env, timeout=8,
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         return {"available": False, "path": path, "reason": f"版本检测失败（{type(exc).__name__}）"}
     output = (result.stdout + b"\n" + result.stderr).decode("utf-8", "replace")
