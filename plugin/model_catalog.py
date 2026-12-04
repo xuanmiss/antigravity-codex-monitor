@@ -202,11 +202,12 @@ _cache = {}
 
 
 def _configuration(conversation, cwd="", *, catalog=True, pending=None):
-    cwd = project_directory(conversation, cwd)
     if catalog:
-        cwd = cwd or Path.cwd()
+        cwd = project_directory(conversation, cwd) or Path.cwd()
     else:
-        cwd = dispatch_workspace.existing_speed_directory(conversation, cwd, pending)
+        routing.identity(conversation)
+        project = project_directory(conversation, cwd) if cwd and not pending else None
+        cwd = dispatch_workspace.existing_speed_directory(conversation, project, pending)
     cli = executables.executable("codex")  # Discovery only. Never run a custom batch version probe here.
     if not cli:
         raise ValueError("未找到 Codex CLI")

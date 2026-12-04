@@ -19,7 +19,8 @@ def _job(conversation, dispatch_id, db=None):
             registered = "native_session_id," if version >= 9 else ""
             interaction = "interaction_revision" if version >= 9 else "0"
             native_fields = "native_turn_id,native_rollout_path" if version >= 9 else "NULL AS native_turn_id,NULL AS native_rollout_path"
-            row = db.execute(f"""SELECT executor,status,cwd,started,updated,{native_fields},{lineage},{launch} AS launch_model,
+            row = db.execute(f"""SELECT executor,status,cwd,started,updated,{native_fields},{lineage},
+                {routing.lane_column(version)},{launch} AS launch_model,
                 {attempt} AS attempt_id, json_extract(trace,'$.handoff_from') AS handoff_from,
                 json_extract(trace,'$.workdir') AS workdir, json_extract(trace,'$.model') AS trace_model,
                 coalesce({registered}json_extract(trace,'$.session_id'),'') AS session_id,
@@ -106,6 +107,8 @@ def summary(conversation, dispatch_id, *, db=None, reconcile=True):
                   handoff_from=job["handoff_from"] if native and native != job["handoff_from"] else None,
                   model=model, model_source=source, workdir=job["workdir"] or job["cwd"] or None,
                   updated_ms=job["updated"])
+    if job["worktree_lane"]:
+        result["worktree_lane"] = job["worktree_lane"]
     pending = job["pending_questions"]
     result.update(interaction_revision=job["interaction_revision"], interaction_state="awaiting_user" if pending else job["status"],
                   pending_questions=pending, pending_question=pending[0] if pending else None,

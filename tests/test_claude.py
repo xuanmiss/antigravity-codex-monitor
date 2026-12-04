@@ -485,7 +485,7 @@ class ClaudeUnitTests(unittest.TestCase):
             with self.subTest(model=model), self.assertRaises(ValueError):
                 routing.normalize_claude_model(model)
 
-    def test_migrate_v10_to_v12_and_guard_executor_models(self):
+    def test_migrate_v10_and_guard_executor_models(self):
         insert = """INSERT INTO jobs (id,conversation,prompt,cwd,mode,effort,resume,executor,status,created,updated,
                     {column}) VALUES (?, 'chat', 'hi', '', 'write', 'low', '', ?, 'completed', 1, 1, ?)"""
         with routing.connection(True) as db:
@@ -496,7 +496,7 @@ class ClaudeUnitTests(unittest.TestCase):
             db.execute("PRAGMA user_version=10")
             db.execute(insert.format(column="requested_codex_model"), ("legacy", "codex", "gpt-5"))
         with routing.connection(True) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 12)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 13)
             self.assertEqual(tuple(db.execute(
                 "SELECT requested_codex_model,requested_claude_model FROM jobs WHERE id='legacy'").fetchone()),
                 ("gpt-5", None))

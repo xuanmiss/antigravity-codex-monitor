@@ -1012,7 +1012,7 @@ class DispatchTests(unittest.TestCase):
         self.assertIsNone(dispatch_status.summary("A", "job")["attempt_id"])
         routing.set_speed("A", "fast", "job")
         with routing.connection() as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 12)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 13)
         self.assertEqual(routing.context_state("A")["pending_choice"]["codex_speed"], "fast")
         routing.choose("A", "codex", "job")
         self.assertEqual(dashboard_server.build_state()["sessions"][0]["turns"][0]["codex_speed"], "fast")
@@ -1268,8 +1268,10 @@ class GitWorkspaceTests(unittest.TestCase):
             job = dict(id="docs", conversation="room", cwd=str(project / "docs"), mode="write", resume="")
             checkout = dispatch_workspace.working_directory(job).parent
             whole = dict(job, id="root", cwd=str(project))
+            (module / "nested/partial").write_bytes(b"incomplete")
             with self.assertRaisesRegex(ValueError, "nested"):
                 dispatch_workspace.working_directory(whole)
+            (module / "nested/partial").unlink()
             git(module, "submodule", "update", "--init", "nested")
             (module / "nested/tracked").write_bytes(b"nested working edit")
             git(module, "mv", "nested", "renamed nested")
@@ -1312,6 +1314,38 @@ class GitWorkspaceTests(unittest.TestCase):
             self.assertFalse((copy / "renamed nested/tracked").exists())
             self.assertEqual((copy / "archived-by-worker/tracked").read_bytes(), b"nested working edit")
             self.assertEqual((copy / "tracked").read_bytes(), b"worker edit")
+
+    def test_uninitialized_empty_submodule_placeholder_skipped(self):
+        git = dispatch_workspace.git
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, CODEX_HOME=tmp, GIT_CONFIG_COUNT="0",
+                GIT_ALLOW_PROTOCOL="file",
+                ANTIGRAVITY_SCRATCH_DIR=str(Path(tmp) / "scratch")):
+            root = Path(tmp).resolve()
+            sub, origin_repo, cloned = (root / n for n in ("sub", "origin-repo", "cloned"))
+            for repo in (sub, origin_repo):
+                repo.mkdir()
+                git(repo, "init", "-q")
+                (repo / "tracked").write_bytes(b"base")
+                git(repo, "add", ".")
+                git(repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "base")
+            git(origin_repo, "submodule", "add", "-q", sub, "OmniGate")
+            git(origin_repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "add sub")
+            subprocess.run(["git", "clone", "-q", str(origin_repo), str(cloned)], check=True)
+            placeholder = cloned / "OmniGate"
+            self.assertTrue(placeholder.is_dir())
+            self.assertFalse((placeholder / ".git").exists())
+            self.assertFalse(any(placeholder.iterdir()))
+
+            job = dict(id="empty-sub", conversation="room", cwd=str(cloned), mode="write", resume="")
+            checkout = dispatch_workspace.working_directory(job)
+            self.assertTrue((checkout / "OmniGate").is_dir())
+            self.assertFalse((checkout / "OmniGate/.git").exists())
+            self.assertFalse(any((checkout / "OmniGate").iterdir()))
+
+            # Non-empty directory without .git must still raise "子模块尚未就绪".
+            (placeholder / "stray").write_bytes(b"unexpected")
+            with self.assertRaisesRegex(ValueError, "子模块尚未就绪"):
+                dispatch_workspace.working_directory(dict(job, id="nonempty-sub", conversation="room2"))
 
     def test_promotion_and_sibling_scopes_preserve_source_and_worker_edits(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, CODEX_HOME=tmp, GIT_CONFIG_COUNT="0",

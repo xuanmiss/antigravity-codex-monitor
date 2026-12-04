@@ -464,12 +464,15 @@ def main(job_id, attempt=None):
         launch = json.loads(job["trace"])
         planned = launch.get("workspace_plan")
         parent = launch.get("wait_for_parent")
-        db.execute("UPDATE jobs SET trace=? WHERE id=?", (json.dumps({"worker": os.getpid()}), job_id))
+        trace = {"worker": os.getpid(), "worktree_lane": job["worktree_lane"]}
+        if planned:
+            trace["workspace_plan"] = planned
+        db.execute("UPDATE jobs SET trace=? WHERE id=?", (json.dumps(trace), job_id))
     def check_cancel():
         if routing.attempt_cancelled(job_id, attempt):
             raise Cancelled()
 
-    trace = {"events": EventJournal(), "worker": os.getpid()}
+    trace["events"] = EventJournal()
     with tempfile.TemporaryFile() as diagnostics, ExitStack() as resources:
         try:
             while parent:
@@ -492,6 +495,8 @@ def main(job_id, attempt=None):
                     raise Cancelled()
                 plan = dispatch_workspace.WorkspacePlan.from_record(planned) if planned else None
                 plan = routing.claim_job_resources(db, job, plan)
+                db.execute("UPDATE jobs SET worktree_lane=? WHERE id=?", (plan.worktree_lane, job_id))
+            trace.update(worktree_lane=plan.worktree_lane, workspace_plan=plan.record())
             workdir = str(dispatch_workspace.working_directory(job, plan=plan))
             native_dir = plan.resume_source if job["mode"] == "write" else None
             trace["workdir"] = workdir

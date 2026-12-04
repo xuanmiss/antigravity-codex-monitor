@@ -169,6 +169,13 @@ def connection(write=False):
                            (NEW.status = 'running' AND NEW.executor IS NULL))
                         BEGIN SELECT RAISE(ABORT, 'invalid explicit Claude model dispatch'); END""")
                 db.execute("PRAGMA user_version=12")
+            if db.execute("PRAGMA user_version").fetchone()[0] < 13:
+                columns = {row["name"] for row in db.execute("PRAGMA table_info(jobs)")}
+                for name, kind in (("requested_executor", "TEXT"), ("requested_worktree_lane", "TEXT"),
+                                   ("worktree_lane", "TEXT NOT NULL DEFAULT ''")):
+                    if name not in columns:
+                        db.execute(f"ALTER TABLE jobs ADD COLUMN {name} {kind}")
+                db.execute("PRAGMA user_version=13")
             db.execute("CREATE INDEX IF NOT EXISTS job_scope ON jobs(conversation,status,created)")
         else:
             db.execute("BEGIN")
@@ -295,8 +302,9 @@ def claim_session(db, job, session, handing_off=""):
     insert_lease(db, job, key, "session", "exclusive", session)
 
 
-def workspace_access(job):
-    return "shared" if job["mode"] == "read-only" else "exclusive"
+def workspace_access(job, plan=None):
+    preparing = plan is not None and (plan.create or plan.target is not None)
+    return "exclusive" if preparing or job["mode"] == "write" else "shared"
 
 
 def recover_legacy_leases(db, job_id):
@@ -307,16 +315,19 @@ def recover_legacy_leases(db, job_id):
             (job_id,)).fetchall():
         trace = json.loads(old["trace"])
         workdir = trace.get("workdir")
+        plan = None
         if trace.get("workspace_plan"):
-            path = workspace.WorkspacePlan.from_record(trace["workspace_plan"]).resource_path
+            plan = workspace.WorkspacePlan.from_record(trace["workspace_plan"])
+            path = plan.resource_path
         elif workdir:
             path = workspace.physical_path(workdir)
             parent = workspace.scratch_root() / "worktrees"
             if path != parent and path.is_relative_to(parent):
                 path = parent / path.relative_to(parent).parts[0]
         else:
-            path = workspace.plan_working_directory(old).resource_path
-        insert_lease(db, old, "workspace:" + workspace.canonical_key(path), "workspace", workspace_access(old), path)
+            plan = workspace.plan_working_directory(old)
+            path = plan.resource_path
+        insert_lease(db, old, "workspace:" + workspace.canonical_key(path), "workspace", workspace_access(old, plan), path)
     # A v6 worker can publish its native ID after v7 has recovered its workspace.
     for field in ("resume", "native_session_id", "json_extract(trace,'$.session_id')"):
         db.execute(f"""INSERT OR IGNORE INTO resource_leases
@@ -336,7 +347,7 @@ def claim_job_resources(db, job, plan=None, *, handing_off=""):
     busy = [row["path"] for row in leases if row["access_mode"] == "exclusive"]
     if plan is None:
         plan = workspace.plan_working_directory(job, busy_worktrees=busy)
-    access = workspace_access(job)
+    access = workspace_access(job, plan)
     path = plan.resource_path
     conflicts = [dict(row) for row in leases if (access == "exclusive" or row["access_mode"] == "exclusive")
                  and workspace.paths_overlap(path, row["path"])]
@@ -344,7 +355,7 @@ def claim_job_resources(db, job, plan=None, *, handing_off=""):
         raise ResourceConflictError(conflicts)
     key = "workspace:" + workspace.canonical_key(path)
     db.execute("""DELETE FROM resource_leases WHERE dispatch_id=? AND attempt_id IS ?
-        AND kind='workspace' AND resource_key!=?""", (job["id"], job["attempt_id"], key))
+        AND kind='workspace' AND (resource_key!=? OR access_mode!=?)""", (job["id"], job["attempt_id"], key, access))
     insert_lease(db, job, key, "workspace", access, path)
     return plan
 
@@ -451,9 +462,7 @@ def freeze_model(db, job, executor, retry):
     db.execute("UPDATE jobs SET codex_model_source=?,launch_codex_model=? WHERE id=?", (source, model, job["id"]))
 
 
-def check_resume(db, conversation, session, executor):
-    if not session:
-        return
+def resume_executors(db, conversation, session):
     # Keep workspace lookup local to avoid the routing/workspace module import cycle.
     import dispatch_workspace
     launches = dispatch_workspace.load_codex_dispatches(database().with_name("codex-worker-dispatches.json"))
@@ -467,6 +476,13 @@ def check_resume(db, conversation, session, executor):
             owners.add(row["executor"])
     if any(item.session == session or item.dispatch in old_ids for item in legacy_dispatch.conversation_launches(conversation)):
         owners.add("codex")
+    return owners
+
+
+def check_resume(db, conversation, session, executor):
+    if not session:
+        return
+    owners = resume_executors(db, conversation, session)
     if executor not in owners:
         expected = "、".join(sorted(owners))
         raise ValueError(f"续接原会话需要 {expected}，请切回原执行器或新开任务" if expected
@@ -504,26 +520,33 @@ def start_job(db, job_id, executor, *, retry=False, handing_off=""):
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                      start_new_session=os.name != "nt",
                      creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    trace = {"launch_pid": worker.pid, "workspace_plan": plan.record()}
+    trace = {"launch_pid": worker.pid, "workspace_plan": plan.record(), "worktree_lane": plan.worktree_lane}
     if handing_off:
         trace["wait_for_parent"] = handing_off
-    db.execute("UPDATE jobs SET trace=? WHERE id=?", (json.dumps(trace), job_id))
+    db.execute("UPDATE jobs SET trace=?,worktree_lane=? WHERE id=?", (json.dumps(trace), plan.worktree_lane, job_id))
 
 
 def lineage_columns(version):
     return "parent_dispatch_id,origin" if version >= 8 else "NULL AS parent_dispatch_id,'agent' AS origin"
 
 
+def lane_column(version):
+    return "worktree_lane" if version >= 13 else "'' AS worktree_lane"
+
+
 def _dispatch_receipt(db, conversation, job_id, *, replayed):
     version = db.execute("PRAGMA user_version").fetchone()[0]
     attempt = "attempt_id" if version >= 6 else "NULL AS attempt_id"
     registered = "native_session_id," if version >= 9 else ""
-    row = db.execute(f"""SELECT id AS dispatch_id, executor, status, {attempt}, {lineage_columns(version)},
+    row = db.execute(f"""SELECT id AS dispatch_id, executor, status, {attempt}, {lineage_columns(version)}, {lane_column(version)},
                      nullif(coalesce({registered}json_extract(trace,'$.session_id'),''),'') AS native_session_id
                      FROM jobs WHERE conversation=? AND id=?""",
                      (conversation, job_id)).fetchone()
-    native = row["native_session_id"]
-    return {**dict(row), "resume_session_id": native, "can_resume": bool(native), "replayed": replayed}
+    receipt = dict(row)
+    if not receipt["worktree_lane"]:
+        del receipt["worktree_lane"]
+    native = receipt["native_session_id"]
+    return {**receipt, "resume_session_id": native, "can_resume": bool(native), "replayed": replayed}
 
 
 def native_session_head(db, executor, session):
@@ -607,9 +630,9 @@ def _continue_dispatch_in_tx(db, conversation, parent_dispatch_id, dispatch_id, 
     # produces the same structured lease conflict as any other dispatch.
     stamp = now_ms()
     db.execute("""INSERT INTO jobs (conversation,parent_dispatch_id,prompt,origin,effort,requested_speed,
-        requested_codex_model,requested_claude_model,id,cwd,mode,resume,status,created,updated,panel_notified)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'pending',?,?,?)""",
-        (*spec, dispatch_id, cwd, parent["mode"], session, stamp, stamp, int(origin == "agent")))
+        requested_codex_model,requested_claude_model,id,cwd,mode,resume,status,created,updated,panel_notified,worktree_lane)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'pending',?,?,?,?)""",
+        (*spec, dispatch_id, cwd, parent["mode"], session, stamp, stamp, int(origin == "agent"), parent["worktree_lane"]))
     # Reserve the exact resources and launch once. If the finishing parent still owns the
     # connection, the child waits for its terminal commit before opening the native session.
     start_job(db, dispatch_id, executor, handing_off=parent_dispatch_id if waiting else "")
@@ -997,11 +1020,22 @@ def failed_before_launch(raw_trace):
 
 
 def prepare(conversation, job_id, prompt, cwd, mode="write", effort="medium", resume="", codex_speed=None,
-            codex_model=None, claude_model: str | None = None):
+            codex_model=None, claude_model: str | None = None, executor: str | None = None,
+            worktree_lane: str = ""):
+    import dispatch_workspace as workspace
     identity(conversation)
     identity(job_id)
     codex_model = normalize_model(codex_model)
     claude_model = normalize_claude_model(claude_model)
+    if executor in (None, ""):
+        executor = None
+    elif executor not in EXECUTORS:
+        raise ValueError("executor 必须是 codex、dsh 或 claude")
+    if executor and executor != "codex" and (codex_model or codex_speed is not None):
+        raise ValueError("codex_model 和 codex_speed 仅适用于 Codex")
+    if executor and executor != "claude" and claude_model:
+        raise ValueError("claude_model 仅适用于 Claude")
+    lane = workspace.resolve_lane(worktree_lane, job_id)
     if codex_speed is not None and codex_speed not in CODEX_SPEEDS:
         raise ValueError("无效的 Codex 速度")
     if resume:
@@ -1010,19 +1044,20 @@ def prepare(conversation, job_id, prompt, cwd, mode="write", effort="medium", re
         raise ValueError("请提供有效的任务内容")
     if cwd and not pathlib.Path(cwd).is_absolute():
         raise ValueError("工作目录须为绝对路径")
-    if cwd and not pathlib.Path(cwd).is_dir():
+    if cwd and not resume and not pathlib.Path(cwd).is_dir():
         raise ValueError("找不到任务工作目录")
     if mode not in ("write", "read-only") or effort not in EFFORTS:
         raise ValueError("无效的任务模式或推理档位")
-    cwd = str(pathlib.Path(cwd).resolve()) if cwd else ""
+    cwd = str(workspace.physical_path(cwd)) if cwd else ""
     # Version probes can start external programs. They must not hold the job ledger's write lock.
-    available = [key for key in EXECUTORS if executable(key)]
-    unhealthy = {key for key in EXECUTORS if key not in available and discover_executable(key)}
+    available = [key for key in ((executor,) if executor else EXECUTORS) if executable(key)]
+    unhealthy = {key for key in EXECUTORS if not executor and key not in available and discover_executable(key)}
     reap_interrupted()
     with launch_transaction(job_id) as db:
-        spec = (conversation, prompt, cwd, mode, effort, resume, codex_model, claude_model)
+        spec = (conversation, prompt, cwd, mode, effort, resume, codex_model, claude_model, executor, worktree_lane or None)
         old = db.execute("""SELECT conversation,prompt,cwd,mode,effort,resume,requested_codex_model,
-                         requested_claude_model,status,executor,trace,parent_dispatch_id,requested_speed FROM jobs WHERE id=?""",
+                         requested_claude_model,requested_executor,requested_worktree_lane,
+                         status,executor,trace,parent_dispatch_id,requested_speed FROM jobs WHERE id=?""",
                          (job_id,)).fetchone()
         if old:
             input_speed = db.execute("SELECT speed FROM dispatch_inputs WHERE id=?", (job_id,)).fetchone()
@@ -1032,17 +1067,29 @@ def prepare(conversation, job_id, prompt, cwd, mode="write", effort="medium", re
                 raise ValueError("该派单 ID 已用于其他任务；提交新一轮时请生成新的 dispatch_id")
             if old["status"] == "failed" and failed_before_launch(old["trace"]):
                 if old["executor"] not in available:
+                    if executor:
+                        return _dispatch_receipt(db, conversation, job_id, replayed=True)
                     raise ValueError(f"未找到 {old['executor']} 命令，请重试检测或改选执行器")
                 start_job(db, job_id, old["executor"], retry=True)
                 return _dispatch_receipt(db, conversation, job_id, replayed=False)
             if old["status"] != "pending":
                 return _dispatch_receipt(db, conversation, job_id, replayed=True)
         else:
+            if lane and not resume and (mode != "write" or not cwd or
+                    workspace.scratch_session(pathlib.Path(cwd), workspace.scratch_root()) or not workspace.git_root(cwd)):
+                raise ValueError('worktree_lane 需要 mode="write" 和明确的 Git 项目 cwd')
             stamp = now_ms()
             db.execute("""INSERT INTO jobs (id,conversation,prompt,cwd,mode,effort,resume,requested_codex_model,
-                          requested_claude_model,status,created,updated,requested_speed)
-                          VALUES (?,?,?,?,?,?,?,?,?,'pending',?,?,?)""", (job_id, *spec, stamp, stamp, codex_speed))
+                          requested_claude_model,requested_executor,requested_worktree_lane,
+                          status,created,updated,requested_speed,worktree_lane)
+                          VALUES (?,?,?,?,?,?,?,?,?,?,?,'pending',?,?,?,?)""",
+                       (job_id, *spec, stamp, stamp, codex_speed, lane if not resume else ""))
             db.execute("INSERT INTO dispatch_inputs(id,speed) VALUES (?,?)", (job_id, codex_speed))
+        if executor:
+            if not available:
+                raise ValueError(f"未找到 {executor} 命令，请安装后重试检测")
+            start_job(db, job_id, executor)
+            return _dispatch_receipt(db, conversation, job_id, replayed=False)
         route = saved_executor(db, conversation)
         if route in unhealthy:
             raise ValueError(f"对话已选 {route}，该执行器暂时不可用，请重新检测或在面板切换执行器。")
@@ -1060,6 +1107,13 @@ def prepare(conversation, job_id, prompt, cwd, mode="write", effort="medium", re
         else:
             if codex_model:
                 require_override(db)
+            if resume:
+                owners = resume_executors(db, conversation, resume)
+                if len(owners) == 1:
+                    _, lane = workspace.previous_workspace(dict(id=job_id, conversation=conversation,
+                        executor=next(iter(owners)), resume=resume, requested_worktree_lane=worktree_lane),
+                        workspace.scratch_root(), pathlib.Path(cwd) if cwd else None)
+                    db.execute("UPDATE jobs SET worktree_lane=? WHERE id=?", (lane, job_id))
             return _dispatch_receipt(db, conversation, job_id, replayed=old is not None)
         return _dispatch_receipt(db, conversation, job_id, replayed=False)
 
@@ -1176,16 +1230,19 @@ def context_state(conversation):
         if db is not None:
             # A read-only open must also work before the first write migrates an older database.
             speed_field = "NULL"
-            if db.execute("PRAGMA user_version").fetchone()[0] >= 1:
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+            if version >= 1:
                 queued = db.execute("SELECT speed FROM next_codex_speed WHERE conversation=?", (conversation,)).fetchone()
                 next_speed = queued[0] if queued else "inherit"
                 speed_field = "requested_speed"
             model_field = "NULL"
-            if db.execute("PRAGMA user_version").fetchone()[0] >= 3:
+            if version >= 3:
                 model_field = "requested_codex_model"
-            if db.execute("PRAGMA user_version").fetchone()[0] >= 4:
+            if version >= 4:
                 default_model = saved_model(db)
-            pending = db.execute(f"""SELECT {model_field} AS requested_codex_model, id AS dispatch_id, cwd, resume, substr(prompt,1,480) AS prompt, mode, {speed_field} AS codex_speed FROM jobs
+            inputs = "requested_executor,requested_worktree_lane" if version >= 13 else "NULL AS requested_executor,NULL AS requested_worktree_lane"
+            pending = db.execute(f"""SELECT {model_field} AS requested_codex_model, id AS dispatch_id, cwd, resume,
+                 substr(prompt,1,480) AS prompt, mode, {speed_field} AS codex_speed, {lane_column(version)}, {inputs} FROM jobs
                  WHERE conversation=? AND status='pending' ORDER BY created,rowid LIMIT 1""", (conversation,)).fetchone()
     executors = availability()
     available = [key for key, info in executors.items() if info["available"]]

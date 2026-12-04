@@ -82,91 +82,137 @@ def legacy_codex_directory(session, *, include_missing=False):
 
 
 def previous_directory(job, root, requested=None):
+    return previous_workspace(job, root, requested)[0]
+
+
+def previous_workspace(job, root, requested=None):
+    """Return the prior physical directory and its persisted lane."""
     resume = job["resume"]
+    lane = job["worktree_lane"] if not resume and "worktree_lane" in job.keys() else ""
     with routing.connection() as db:
-        rows = db.execute("""SELECT id, executor, cwd, trace FROM jobs
-                             WHERE conversation=? AND id!=? AND started IS NOT NULL
-                             ORDER BY started DESC, rowid DESC""", (job["conversation"], job["id"])).fetchall() if db else []
+        rows = []
+        if db is not None:
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+            session_field = "native_session_id" if version >= 9 else "NULL AS native_session_id"
+            rows = db.execute(f"""SELECT id, executor, cwd, trace, {routing.lane_column(version)}, {session_field}
+                                 FROM jobs WHERE conversation=? AND id!=? AND started IS NOT NULL
+                                 ORDER BY started DESC, rowid DESC""", (job["conversation"], job["id"])).fetchall()
     legacy = None
     native = legacy_codex_directory(resume, include_missing=True) if resume and job["executor"] == "codex" else None
-    recorded = workspace_path(native).resolve() if native else None
+    recorded = physical_path(native) if native else None
     isolated = None
     aliases = set()
     for row in rows:
+        if not resume and row["worktree_lane"] != lane:
+            continue
         trace = json.loads(row["trace"])
         path = trace.get("workdir")
-        session = trace.get("session_id") or trace.get("resume_session_id")
+        session = row["native_session_id"] or trace.get("session_id") or trace.get("resume_session_id")
         if row["executor"] == "codex" and (not path or resume):
             if legacy is None:
                 legacy = {d.get("dispatch_id"): d for d in load_codex_dispatches(routing.database().with_name("codex-worker-dispatches.json"))}
             launch = legacy.get(row["id"], {})
             session = session or launch.get("session_id")
-            if not path and (not resume or resume == session):
+            if not row["worktree_lane"] and not path and (not resume or resume == session):
                 path = native or legacy_codex_directory(session) or launch.get("target_root")
         if resume and (session != resume or row["executor"] != job["executor"]):
             continue
+        if resume and lane and row["worktree_lane"] != lane:
+            continue
         if resume and row["cwd"]:
-            aliases.add(workspace_path(row["cwd"]).resolve())
+            aliases.add(physical_path(row["cwd"]))
         if resume and trace.get("source_workdir"):
-            aliases.add(workspace_path(trace["source_workdir"]).resolve())
+            aliases.add(physical_path(trace["source_workdir"]))
+        if resume and row["worktree_lane"]:
+            path = path or (trace.get("workspace_plan") or {}).get("directory")
+            if not lane:
+                lane = row["worktree_lane"]
+                if not path:
+                    raise ValueError("找不到续跑会话记录的工作树目录")
+                recorded = physical_path(path)
+                isolated = None
+            if path:
+                aliases.add(physical_path(path))
+            continue
         path = path or row["cwd"]
         if path:
-            path = workspace_path(workspace_path(path).resolve())
+            path = physical_path(path)
             if resume:
                 recorded = recorded or path
                 if trace.get("workspace_kind") == "worktree":
                     isolated = isolated or path
                 aliases.add(path)
             elif path.is_dir() and path != root:
-                return path
-    if resume and job["executor"] == "codex":
+                return path, lane
+    if resume and not lane and job["executor"] == "codex":
         # Pre-router dispatches can have a native thread and launcher record only.
         launches = (legacy.values() if legacy is not None else
                     load_codex_dispatches(routing.database().with_name("codex-worker-dispatches.json")))
         for launch in launches:
             if launch.get("session_id") == resume and launch.get("target_root"):
-                original = workspace_path(launch["target_root"]).resolve()
+                original = physical_path(launch["target_root"])
                 aliases.add(original)
                 recorded = recorded or original
+    if resume:
+        requested_lane = job["requested_worktree_lane"] if "requested_worktree_lane" in job.keys() else None
+        if requested_lane and resolve_lane(requested_lane, job["id"]) != lane:
+            raise ValueError(f"worktree_lane 与原会话不符，原会话使用 {lane or '默认工作树'}")
     recorded = isolated or recorded
     if recorded is not None:
         if not recorded.is_dir():
             raise ValueError(f"续跑会话的工作目录已不存在：{recorded}")
         if requested and requested != recorded and requested not in aliases:
             raise ValueError(f"所选项目与此续跑会话不符，请使用原项目或记录的目录：{recorded}")
-    return recorded
+    elif resume and requested and not requested.is_dir():
+        raise ValueError(f"续跑会话的工作目录已不存在：{requested}")
+    return recorded, lane
 
 
 def digest(value):
     return hashlib.sha256(value.encode("utf-8")).hexdigest()[:24]
 
 
-def checkout_path(root, conversation, repo):
-    return root / "worktrees" / digest(conversation + "\0" + os.path.normcase(str(repo)))
+LANE_TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+
+
+def resolve_lane(lane, job_id):
+    if lane == "":
+        return ""
+    if not isinstance(lane, str) or not LANE_TOKEN.fullmatch(lane):
+        raise ValueError("worktree_lane 须为 1 至 64 个 ASCII 字符，以字母或数字开头，仅允许字母、数字、点、下划线和连字符")
+    if lane == "auto":
+        return job_id if LANE_TOKEN.fullmatch(job_id) else "dispatch-" + digest(job_id)
+    return lane
+
+
+def checkout_path(root, conversation, repo, lane=""):
+    key = conversation + "\0" + os.path.normcase(str(repo))
+    if lane:
+        key += "\0" + lane
+    return root / "worktrees" / digest(key)
 
 
 def existing_speed_directory(conversation, project, pending=None):
     """Locate the next worker's existing directory without creating a checkout during polling."""
     root = scratch_root()
     scratch = root / "conversations" / ("chat-" + digest(conversation))
-    project = project or scratch
     if pending:
         job = dict(id=pending["dispatch_id"], conversation=conversation, executor="codex",
-                   resume=pending.get("resume", ""), cwd=pending.get("cwd") or "", mode=pending["mode"])
+                   resume=pending.get("resume", ""), cwd=pending.get("cwd") or "", mode=pending["mode"],
+                   worktree_lane=pending.get("worktree_lane", ""),
+                   requested_worktree_lane=pending.get("requested_worktree_lane"))
         with routing.connection() as db:
             busy = [row[0] for row in db.execute("""SELECT resource_path FROM resource_leases
                 WHERE kind='workspace' AND access_mode='exclusive'""")] if db and db.execute("PRAGMA user_version").fetchone()[0] >= 7 else []
         plan = plan_working_directory(job, busy_worktrees=busy)
         return plan.directory if not plan.target or plan.directory.is_dir() else plan.repo / plan.relative
-    if project == root:
+    if not project or project == root:
         project = previous_directory({"id": "", "resume": "", "conversation": conversation, "executor": "codex"}, root) or scratch
     if project.is_relative_to(root / "worktrees") or scratch_session(project, root):
         return project
-    for repo in (project, *project.parents):
-        if (repo / ".git").exists():
-            directory = checkout_path(root, conversation, repo) / project.relative_to(repo)
-            return directory if directory.is_dir() else project
-    return project
+    plan = plan_working_directory(dict(id="", conversation=conversation, executor="codex",
+                                       resume="", cwd=str(project), mode="write"))
+    return plan.directory if plan.directory.is_dir() else project
 
 
 def require_plain_workspace(cwd):
@@ -191,7 +237,7 @@ def git_root(cwd, *, writing=False):
         pass
     else:
         if probe.returncode == 0 and probe.stdout.strip():
-            return Path(os.fsdecode(probe.stdout.rstrip(b"\r\n"))).resolve()
+            return physical_path(os.fsdecode(probe.stdout.rstrip(b"\r\n")))
     if writing:
         require_plain_workspace(cwd)
     return None
@@ -368,6 +414,8 @@ def seed_submodules(repo, target, scope, covered, entries, *, migrate):
             continue  # Its content was seeded before the upgrade; retain later deletions.
         if not source.exists():  # A locally removed module has no working files to copy.
             continue
+        if not (source / ".git").exists() and source.is_dir() and not any(source.iterdir()):
+            continue  # Uninitialized submodule empty placeholder; keep placeholder as-is.
         if not (source / ".git").exists() or git_root(source) != source:
             raise ValueError(f"子模块尚未就绪：{source}。请先在原项目初始化该子模块，再重试原派单。")
         if dest.is_dir() and any(dest.iterdir()):
@@ -404,9 +452,19 @@ def snapshot_patch(repo, revision, scope, *, cached=False):
                "--binary", "--no-ext-diff", "--no-textconv", "--no-renames", revision, "--", scope).stdout
 
 
-def create_checkout(repo, target, scope=Path(".")):
+def create_checkout(repo, target, scope=Path("."), *, detached_unborn=False):
     head = git(repo, "rev-parse", "--verify", "--quiet", "HEAD^{commit}", check=False)
-    if head.returncode == 0:
+    unborn = head.returncode != 0
+    if unborn:
+        ref = git(repo, "symbolic-ref", "--quiet", "HEAD").stdout.decode("utf-8").strip()
+        if git(repo, "show-ref", "--verify", "--quiet", ref, check=False).returncode != 1:
+            raise ValueError("Git HEAD 无法解析，请检查仓库引用。")
+    if not unborn or detached_unborn:
+        if unborn:
+            # Git needs a commit for a detached worktree. Leave the source HEAD unborn.
+            tree = git(repo, "mktree", input_data=b"").stdout.decode("ascii").strip()
+            head = git(repo, "-c", "user.name=Monitor", "-c", "user.email=monitor@localhost",
+                       "commit-tree", tree, "--no-gpg-sign", "-m", "Initialize detached worktree")
         revision = head.stdout.decode("ascii").strip()
         # Apply the working-tree version (index + unstaged edits) to this exact revision.
         # Stage and publish under the checkout lock so a failed snapshot can be retried.
@@ -414,7 +472,7 @@ def create_checkout(repo, target, scope=Path(".")):
             stage = Path(staging) / "checkout"
             git(repo, "worktree", "add", "--detach", stage, revision)
             try:
-                changes = snapshot_patch(repo, revision, scope)
+                changes = b"" if unborn else snapshot_patch(repo, revision, scope)
                 if changes:
                     applied = subprocess.run(["git", "-C", str(stage), "apply", "--whitespace=nowarn", "-"],
                                              input=changes, capture_output=True)
@@ -424,15 +482,12 @@ def create_checkout(repo, target, scope=Path(".")):
                 if selected.resolve() != selected:
                     raise ValueError(f"无效的工作副本目录：{scope}")
                 selected.mkdir(parents=True, exist_ok=True)
-                copy_project_files(repo, selected, scope, untracked_only=True)
+                copy_project_files(repo, selected, scope, untracked_only=not unborn)
                 git(repo, "worktree", "move", "--force", stage, target)
             finally:
                 if stage.exists():
                     git(repo, "worktree", "remove", "--force", stage)
         return
-    ref = git(repo, "symbolic-ref", "--quiet", "HEAD").stdout.decode("utf-8").strip()
-    if git(repo, "show-ref", "--verify", "--quiet", ref, check=False).returncode != 1:
-        raise ValueError("Git HEAD 无法解析，请检查仓库引用。")
     # Publish only a fully seeded tree. A failed copy leaves the real project,
     # its branch, its index and any previously used worktrees untouched.
     with tempfile.TemporaryDirectory(dir=target.parent, prefix=".dispatch-") as staging:
@@ -457,7 +512,7 @@ def prior_scopes(target, conversation):
         return {path.relative_to(target) for path in paths if path.is_relative_to(target)}
 
 
-def extend_checkout(repo, target, scope, covered, base):
+def extend_checkout(repo, target, scope, covered, base, *, detached_unborn=False):
     # Build the newly selected scope off to the side. Git applies the combined tracked/untracked
     # delta in one operation, leaving the live checkout untouched if the patch does not apply.
     def names(tree, *args):
@@ -470,7 +525,7 @@ def extend_checkout(repo, target, scope, covered, base):
     dirty.update(names(target, "ls-files", "--others", "--exclude-standard", "-z"))
     with tempfile.TemporaryDirectory(dir=target.parent, prefix=".seed-") as staging:
         snapshot = Path(staging) / "snapshot"
-        create_checkout(repo, snapshot, scope)
+        create_checkout(repo, snapshot, scope, detached_unborn=detached_unborn)
         try:
             # create_checkout already filtered ignored files using the source project's rules.
             git(snapshot, "--literal-pathspecs", "add", "-f", "-A", "--", scope)
@@ -500,6 +555,7 @@ class WorkspacePlan:
     managed: bool = False
     create: bool = False
     resume_source: Path | None = None
+    worktree_lane: str = ""
 
     @property
     def resource_path(self):
@@ -511,13 +567,15 @@ class WorkspacePlan:
 
     @classmethod
     def from_record(cls, record):
-        return cls(**{key: Path(value) if isinstance(value, str) else value for key, value in record.items()})
+        return cls(**{key: Path(value) if isinstance(value, str) and key != "worktree_lane" else value
+                      for key, value in record.items()})
 
 
 def plan_working_directory(job, resume_directory=None, *, busy_worktrees=()):
     root = scratch_root()
     conversation = job["conversation"]
     cwd = physical_path(job["cwd"]) if job["cwd"] else None
+    lane = job["worktree_lane"] if "worktree_lane" in job.keys() else ""
     native = None
     if "parent_dispatch_id" in job.keys() and job["parent_dispatch_id"]:
         # Parent continuations inherit the mode and the already selected physical workspace.
@@ -527,17 +585,21 @@ def plan_working_directory(job, resume_directory=None, *, busy_worktrees=()):
             resource = checkouts / cwd.relative_to(checkouts).parts[0]
         else:
             resource = git_root(cwd, writing=True) if job["mode"] == "write" else None
-        return WorkspacePlan(cwd, repo=resource, resume_source=cwd)
+        return WorkspacePlan(cwd, repo=resource, resume_source=cwd, worktree_lane=lane)
     if job["resume"]:
-        cwd = resume_directory or previous_directory(job, root, cwd) or cwd
+        if resume_directory is None:
+            resume_directory, lane = previous_workspace(job, root, cwd)
+        cwd = resume_directory or cwd
         if cwd is None:
             raise ValueError("找不到续跑会话的工作目录，请传入该轮记录的 cwd")
         cwd = native = physical_path(cwd)
+        if lane:
+            return WorkspacePlan(cwd, repo=git_root(cwd, writing=True), resume_source=native, worktree_lane=lane)
     elif cwd is None or cwd == root:
         cwd = previous_directory(job, root)
         if cwd is None:
             cwd = root / "conversations" / ("chat-" + digest(conversation))
-            return WorkspacePlan(physical_path(cwd), create=True)
+            return WorkspacePlan(physical_path(cwd), create=not cwd.is_dir())
     reuse = scratch_session(cwd, root)
     writing = job["mode"] == "write"
     parent = root / "worktrees"
@@ -545,17 +607,29 @@ def plan_working_directory(job, resume_directory=None, *, busy_worktrees=()):
         return WorkspacePlan(cwd, resume_source=native)
     repo = git_root(cwd, writing=writing)
     if repo is None or reuse:
+        if lane:
+            raise ValueError('worktree_lane 需要 mode="write" 和明确的 Git 项目 cwd')
         return WorkspacePlan(cwd, resume_source=native)
     managed = repo.parent == parent
     if managed:
         # A resumed worker may point directly at a checkout created before submodules were seeded.
+        source_lanes = {lane, ""}
+        if lane:
+            with routing.connection() as db:
+                if db is not None and db.execute("PRAGMA user_version").fetchone()[0] >= 13:
+                    source_lanes.update(row[0] for row in db.execute(
+                        "SELECT DISTINCT worktree_lane FROM jobs WHERE conversation=? AND started IS NOT NULL",
+                        (conversation,)))
         for field in git(repo, "worktree", "list", "--porcelain", "-z").stdout.split(b"\0"):
             if field.startswith(b"worktree "):
-                source = workspace_path(os.fsdecode(field[9:])).resolve()
-                if repo.name == digest(conversation + "\0" + os.path.normcase(str(source))) and source.is_dir():
+                source = physical_path(os.fsdecode(field[9:]))
+                if source.is_dir() and any(repo == checkout_path(root, conversation, source, key) for key in source_lanes):
+                    managed = repo == checkout_path(root, conversation, source, lane)
                     cwd, repo = source / cwd.relative_to(repo), source
                     break
         else:
+            if lane:
+                raise ValueError("找不到此工作树的源 Git 项目，请传入源项目 cwd")
             return WorkspacePlan(cwd, repo=repo, resume_source=native)
     elif job["resume"] and not writing:
         return WorkspacePlan(cwd, resume_source=native)
@@ -566,7 +640,7 @@ def plan_working_directory(job, resume_directory=None, *, busy_worktrees=()):
         if any(row.get("session_id") == job["resume"] and row.get("target_root")
                and not workspace_path(row["target_root"]).resolve().is_relative_to(repo) for row in launches):
             return WorkspacePlan(cwd, repo=repo, resume_source=native)
-    target = checkout_path(root, conversation, repo)
+    target = checkout_path(root, conversation, repo, lane)
     if not writing and not managed and (not target.exists() or
             any(paths_overlap(target, path) for path in busy_worktrees)):
         return WorkspacePlan(cwd, resume_source=native)
@@ -574,11 +648,13 @@ def plan_working_directory(job, resume_directory=None, *, busy_worktrees=()):
     directory = physical_path(target / relative)
     if physical_path(target) != target or not directory.is_relative_to(target):
         raise ValueError(f"任务路径超出会话工作树：{target / relative}")
-    return WorkspacePlan(directory, repo, target, relative, managed, resume_source=native)
+    return WorkspacePlan(directory, repo, target, relative, managed, resume_source=native, worktree_lane=lane)
 
 
 def working_directory(job, resume_directory=None, *, plan=None):
     plan = plan or plan_working_directory(job, resume_directory)
+    if plan.resume_source is not None and not plan.resume_source.is_dir():
+        raise ValueError(f"续跑会话的工作目录已不存在：{plan.resume_source}")
     if physical_path(plan.directory) != plan.directory:
         raise ValueError(f"任务目录的物理路径已更改：{plan.directory}")
     if plan.create:
@@ -598,7 +674,7 @@ def working_directory(job, resume_directory=None, *, plan=None):
         lock.execute("CREATE TABLE IF NOT EXISTS submodule_layouts (target TEXT PRIMARY KEY, layout TEXT NOT NULL)")
         fresh = not target.exists()
         if fresh:
-            create_checkout(repo, target, relative)
+            create_checkout(repo, target, relative, detached_unborn=bool(plan.worktree_lane))
             lock.execute("DELETE FROM coverage WHERE target=?", (str(target),))
             lock.execute("DELETE FROM submodule_scopes WHERE target=?", (str(target),))
             lock.execute("DELETE FROM submodule_layouts WHERE target=?", (str(target),))
@@ -618,7 +694,7 @@ def working_directory(job, resume_directory=None, *, plan=None):
         if not base:
             covered.add(Path("."))  # An unborn checkout is seeded from the full working tree.
         if not fresh and not plan.managed and not any(relative.is_relative_to(old) for old in covered):
-            extend_checkout(repo, target, relative, covered, base)
+            extend_checkout(repo, target, relative, covered, base, detached_unborn=bool(plan.worktree_lane))
         if not workdir.exists():
             workdir.parent.mkdir(parents=True, exist_ok=True)
             if relative in covered or (base and git(target, "--literal-pathspecs", "ls-tree", base, "--", relative).stdout):
