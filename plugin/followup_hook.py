@@ -1,4 +1,4 @@
-"""Deliver the selected dispatch's receipt on a native Antigravity timer wake."""
+"""Deliver dispatch receipts on a native Antigravity timer wake."""
 from contextlib import nullcontext
 import hashlib
 import json
@@ -12,12 +12,15 @@ import time
 
 from codex_paths import codex_home, dsh_home, monitor_env
 from dispatch_log import locked, retry_sharing
+from dispatch_workspace import LANE_TOKEN
 import routing
 import run_models
 
 
 IDENTITY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
 TERMINAL = {"completed", "aborted", "failed"}
+MAX_BATCH_ITEMS = 20
+MAX_BATCH_NOTICE_BYTES = 8192
 ROOT = Path(__file__).resolve().parent
 
 
@@ -32,25 +35,45 @@ def save(path, data):
 
 
 def timer_dispatch(event):
+    return next(iter(timer_dispatches(event)), None)
+
+
+def timer_dispatches(event):
     call = event.get("toolCall") or {}
     args = call.get("args") or {}
     if event.get("error") or call.get("name") != "schedule" or not args.get("DurationSeconds") or args.get("CronExpression"):
-        return None
-    return prompt_dispatch(args.get("Prompt"))
+        return []
+    return prompt_dispatches(args.get("Prompt"))
 
 
 def prompt_dispatch(prompt):
+    return next(iter(prompt_dispatches(prompt)), None)
+
+
+def prompt_dispatches(prompt, *, max_items=MAX_BATCH_ITEMS):
     if not isinstance(prompt, str) or not prompt:
-        return None
+        return []
     if prompt.startswith('"'):  # Some hosts serialize individual arguments as JSON.
         try:
             prompt = json.loads(prompt)
         except ValueError:
-            return None
+            return []
     if isinstance(prompt, str) and prompt:
-        match = re.fullmatch(r"Monitor-Dispatch: (" + IDENTITY.pattern + ")", prompt.splitlines()[0].strip())
-        if match:
-            return match[1]
+        line = prompt.splitlines()[0].strip()
+        single = re.fullmatch(r"Monitor-Dispatch: (" + IDENTITY.pattern + ")", line)
+        if single:
+            return [single[1]] if max_items > 0 else []
+        if line.startswith("Monitor-Dispatches: "):
+            dispatches = {}
+            for token in line.removeprefix("Monitor-Dispatches: ").split(","):
+                dispatch = token.strip()
+                if not IDENTITY.fullmatch(dispatch):
+                    return []
+                dispatches[dispatch] = None
+                if len(dispatches) > max_items:
+                    return []
+            return list(dispatches)
+    return []
 
 
 def key(dispatch):
@@ -151,21 +174,22 @@ def deliver(event, emit=None):
     phase = event.get("hookEventName")
     safe_watches = watches.resolve() == artifacts / watches.name
     if phase == "PostToolUse" and safe_watches:
-        dispatch = timer_dispatch(event)
-        if dispatch:
+        dispatches = timer_dispatches(event)
+        if dispatches:
             use_server_home()
             with routing.connection(True) as db:
-                job = db.execute("SELECT conversation FROM jobs WHERE id=?", (dispatch,)).fetchone()
-                if job:  # A late timer cannot recreate artifacts after deletion.
-                    if job[0] == conversation:
-                        register_directory(db, conversation, artifacts)
+                owned = [dispatch for dispatch in dispatches if db.execute(
+                    "SELECT 1 FROM jobs WHERE id=? AND conversation=?", (dispatch, conversation)).fetchone()]
+                if owned:  # A late timer cannot recreate artifacts after deletion.
+                    register_directory(db, conversation, artifacts)
                     watches.mkdir(mode=0o700, exist_ok=True)
                     with locked(watches / ".lock"):
-                        marker = watches / (key(dispatch) + ".json")
-                        if marker.is_file() and not marker.is_symlink():
-                            marker.touch()  # Re-arming a timer preserves the last delivered status.
-                        else:
-                            save(marker, {"id": dispatch})
+                        for dispatch in owned:
+                            marker = watches / (key(dispatch) + ".json")
+                            if marker.is_file() and not marker.is_symlink():
+                                marker.touch()  # Re-arming a timer preserves the last delivered status.
+                            else:
+                                save(marker, {"id": dispatch})
         return {}
     if phase != "PreInvocation":
         return {}
@@ -175,7 +199,7 @@ def deliver(event, emit=None):
     if safe_watches and watches.is_dir():
         remember_existing_directory(conversation, artifacts)
         with locked(watches / ".lock"):
-            response = read_watches(artifacts, watches, conversation, prompt_dispatch(event.get("lastUserInput")))
+            response = read_watches(artifacts, watches, conversation, prompt_dispatches(event.get("lastUserInput")))
     with routing.connection() as db:
         version = db.execute("PRAGMA user_version").fetchone()[0] if db else 0
         pending = ((version >= 8 and db.execute("SELECT 1 FROM jobs WHERE conversation=? AND origin='panel' AND panel_notified=0 LIMIT 1", (conversation,)).fetchone())
@@ -258,80 +282,164 @@ def save_receipt(artifacts, dispatch, receipt):
     watches = artifacts / ".monitor-followup"
     if watches.resolve() == watches and watches.is_dir():
         with locked(watches / ".lock"):
-            try:
-                prior = json.loads(result.read_bytes())
-            except (ValueError, OSError):
-                prior = {}
-            if prior.get("timer_pending") and prior.get("dispatch_id") == dispatch:
-                receipt = dict(receipt, timer_pending=True)
+            prior = load_receipt(result, dispatch)
+            if same_terminal(prior, receipt):
+                receipt = {**receipt, **{flag: True for flag in ("timer_pending", "timer_delivered") if prior.get(flag)}}
+                if prior.get("revision") == receipt.get("revision") and "timer_revision" in prior:
+                    receipt["timer_revision"] = prior["timer_revision"]
             save(result, receipt)
     else:
         save(result, receipt)
 
 
-def read_watches(artifacts, watches, conversation, target):
-    # Some hosts deliver timers as separate notifications and retain the original
-    # lastUserInput. Refresh each named artifact there, without consuming a watch.
-    markers = list(watches.glob("*.json"))
-    response = {}
+def load_receipt(path, dispatch):
+    try:
+        prior = json.loads(path.read_bytes())
+    except (ValueError, OSError):
+        return {}
+    return prior if isinstance(prior, dict) and prior.get("dispatch_id") == dispatch else {}
+
+
+def same_terminal(prior, receipt):
+    return (receipt["status"] in TERMINAL and prior.get("status") == receipt["status"]
+            and prior.get("attempt_id") == receipt["attempt_id"])
+
+
+def refresh_terminal(result, prior, overview, addressed, db, *, reuse_cached):
     import dispatch_status
-    if target and (watches / (key(target) + ".json")) not in markers:
-        result = artifacts / receipt_filename(target)
-        try:
-            prior = json.loads(result.read_bytes())
-        except (ValueError, OSError):
-            prior = {}
-        if prior.get("timer_pending") and prior.get("dispatch_id") == target:
-            receipt = dispatch_status.summary(conversation, target, reconcile=False)
-            save(result, receipt)
-            response = terminal_notice(target, receipt, result)
-    for marker in markers:
-        try:
-            stamp = marker.lstat()
-            if marker.is_symlink() or not marker.is_file() or stamp.st_size > 1024:
+    same_attempt = same_terminal(prior, overview)
+    # Terminal watches are removed, so overlapping timers share state in the receipt.
+    if same_attempt and prior.get("timer_delivered"):
+        return
+    if reuse_cached and same_attempt and prior.get("timer_revision") == overview["revision"]:
+        receipt = dict(prior)
+    else:
+        receipt = dispatch_status.summary(overview["conversation_id"], overview["dispatch_id"], db=db, reconcile=False)
+    receipt.pop("timer_pending", None)
+    receipt.update(timer_revision=overview["revision"])
+    receipt["timer_delivered" if addressed else "timer_pending"] = True
+    save(result, receipt)
+    if addressed:
+        return overview
+
+
+def refresh_watch(marker, artifacts, conversation, targets, db):
+    import dispatch_status
+    stamp = marker.lstat()
+    if marker.is_symlink() or not marker.is_file() or stamp.st_size > 1024:
+        return
+    if stamp.st_mtime < time.time() - 86400:
+        marker.unlink(missing_ok=True)
+        return
+    watch = json.loads(marker.read_text(encoding="utf-8"))
+    dispatch = watch["id"]
+    if not routing.is_identity(dispatch) or marker.stem != key(dispatch):
+        return
+    result = artifacts / receipt_filename(dispatch)
+    addressed = dispatch in targets
+    try:
+        receipt = dispatch_status.summary(conversation, dispatch, db=db, reconcile=False, lightweight=True)
+    except ValueError:
+        result.unlink(missing_ok=True)
+        if addressed:
+            marker.unlink(missing_ok=True)
+            return dict(dispatch_id=dispatch, status="unavailable", agent_state="unavailable")
+        return
+    status = receipt["status"]
+    if status in TERMINAL:
+        notice = refresh_terminal(result, load_receipt(result, dispatch), receipt, addressed, db,
+                                  reuse_cached=len(targets) != 1)
+        marker.unlink(missing_ok=True)
+        return notice
+    if status not in {"pending", "running"}:
+        return
+    revision = receipt["revision"]
+    changed = status != watch.get("last") or revision != watch.get("revision") or not result.is_file()
+    if changed:
+        save(result, receipt)
+        watch.update(last=status, revision=revision)
+    block = None
+    if receipt["agent_state"] == "blocked":
+        questions = [(q["question_id"], q["revision"]) for q in receipt["pending_questions"]]
+        block = hashlib.sha256(json.dumps([receipt["attempt_id"], receipt["blocked_reason"], questions]).encode()).hexdigest()
+    if watch.get("delivered_block") != block:
+        watch.pop("delivered_block", None)
+    if len(targets) > 1:
+        deliver_now = addressed and (block is None or watch.get("delivered_block") != block)
+    else:
+        deliver_now = addressed and watch.get("delivered") != status
+    if deliver_now:
+        watch["delivered"] = status
+        if block:
+            watch["delivered_block"] = block
+    if changed or deliver_now:
+        save(marker, watch)
+    if deliver_now:
+        return receipt
+
+
+def read_watches(artifacts, watches, conversation, targets):
+    # Separate host notifications retain the original lastUserInput. Refresh all
+    # watched receipts there and keep terminal receipts pending until addressed.
+    import dispatch_status
+    if isinstance(targets, str):
+        targets = [targets]
+    targets = list(dict.fromkeys(d for d in (targets or []) if routing.is_identity(d)))[:MAX_BATCH_ITEMS]
+    addressed = set(targets)
+    markers = set(watches.glob("*.json"))
+    notices = {}
+    read_errors = (OSError, ValueError, KeyError, TypeError, sqlite3.Error)
+    with routing.connection() as db:
+        for marker in markers:
+            try:
+                receipt = refresh_watch(marker, artifacts, conversation, addressed, db)
+                if receipt:
+                    notices[receipt["dispatch_id"]] = receipt
+            except read_errors:
                 continue
-            if stamp.st_mtime < time.time() - 86400:
-                marker.unlink(missing_ok=True)
-                continue
-            watch = json.loads(marker.read_text(encoding="utf-8"))
-            dispatch = watch["id"]
-            if not IDENTITY.fullmatch(dispatch) or marker.stem != key(dispatch):
+        for dispatch in targets:
+            if watches / (key(dispatch) + ".json") in markers:
                 continue
             result = artifacts / receipt_filename(dispatch)
-            addressed = dispatch == target
+            prior = load_receipt(result, dispatch)
+            if not prior.get("timer_pending"):
+                continue
             try:
-                receipt = dispatch_status.summary(conversation, dispatch, reconcile=False)
-            except ValueError:
-                receipt = {"dispatch_id": dispatch, "status": "unavailable"}
-            status = receipt["status"]
-            if status not in TERMINAL | {"pending", "running", "unavailable"}:
+                overview = dispatch_status.summary(conversation, dispatch, db=db, reconcile=False, lightweight=True)
+                if overview["status"] in TERMINAL:
+                    receipt = refresh_terminal(result, prior, overview, True, db, reuse_cached=len(targets) > 1)
+                    if receipt:
+                        notices[dispatch] = receipt
+            except read_errors:
                 continue
-            revision = receipt.get("revision")
-            changed = (status != watch.get("last") or revision != watch.get("revision")
-                       or (status != "unavailable") != result.is_file())
-            if changed:
-                if status != "unavailable":
-                    save(result, receipt)
-                else:
-                    result.unlink(missing_ok=True)
-                watch.update(last=status, revision=revision)
-            if not addressed and status in TERMINAL:
-                save(result, dict(receipt, timer_pending=True))
-                marker.unlink(missing_ok=True)
-                continue
-            if not addressed or watch.get("delivered") == status:
-                if changed:
-                    save(marker, watch)
-                continue
-            # Only database status and validated identifiers enter the system step.
-            if status in TERMINAL or status == "unavailable":
-                marker.unlink(missing_ok=True)
-            else:
-                save(marker, {**watch, "delivered": status})
-            response = terminal_notice(dispatch, receipt, result)
-        except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
-            continue
-    return response
+    if not notices:
+        return {}
+    if len(targets) > 1:
+        return batch_notice([notices[d] for d in targets if d in notices])
+    dispatch, = targets
+    return terminal_notice(dispatch, notices[dispatch], artifacts / receipt_filename(dispatch))
+
+
+def batch_notice(receipts):
+    lines = ["Monitor receipts for dispatches:"]
+    size = len(lines[0].encode("utf-8"))
+    for receipt in receipts:
+        dispatch = receipt["dispatch_id"]
+        executor = receipt.get("executor")
+        lane = receipt.get("worktree_lane")
+        status, state = receipt["status"], receipt["agent_state"]
+        line = f"{dispatch}: agent_state={state}, status={status}"
+        line += f", executor={executor if executor in routing.EXECUTORS else 'unassigned'}"
+        if lane and LANE_TOKEN.fullmatch(lane):
+            line += f", worktree_lane={lane}"
+        if status in TERMINAL or state == "blocked":
+            line += f", receipt={receipt_filename(dispatch)}"
+        # IDs, lanes, statuses and executors have fixed bounds. All 20 fit.
+        size += 1 + len(line.encode("utf-8"))
+        if size > MAX_BATCH_NOTICE_BYTES:
+            break
+        lines.append(line)
+    return {"injectSteps": [{"systemMessage": {"systemMessage": "\n".join(lines)}}]}
 
 
 def terminal_notice(dispatch, receipt, result):

@@ -159,6 +159,25 @@ QUESTION_REPLY_TOOL = "reply_to_monitor_question"
 if len("mcp_antigravity-codex-monitor_monitor_" + QUESTION_REPLY_TOOL) > 64:
     raise ValueError("Monitor question reply tool exceeds the host name limit")
 
+STEER_TOOL = "steer_monitor_dispatch"
+if len("mcp_antigravity-codex-monitor_monitor_" + STEER_TOOL) > 64:
+    raise ValueError("Monitor steer tool exceeds the host name limit")
+
+
+@mcp.tool(name=STEER_TOOL, title="运行中纠偏", meta={"ui": {"visibility": ["model", "app"]}},
+          description="Send a short correction or extra instruction to a running Codex app-server dispatch without restarting it. Reuse steer_id when retrying the same message. Live steer requires a running Codex app-server turn; Codex exec, Claude, DSH and finished dispatches reject it. If delivery is unknown, do not resend automatically.")
+def steer_monitor_dispatch(dispatch_id: str, message: str, conversation_id: str = "", attempt_id: str = "",
+                           steer_id: str = "") -> CallToolResult:
+    try:
+        receipt = routing.submit_steer(conversation_id, dispatch_id, message, attempt_id=attempt_id,
+                                       steer_id=steer_id, origin="agent")
+        return CallToolResult(content=[TextContent(type="text", text=receipt["delivery_state"])],
+                              structuredContent={"steer_receipt": receipt})
+    except (ValueError, OSError, sqlite3.Error) as exc:
+        return CallToolResult(content=[TextContent(type="text", text=str(exc))],
+                              structuredContent={"error": str(exc), "code": getattr(exc, "code", "steer_failed")},
+                              isError=True)
+
 
 @mcp.tool(name=QUESTION_REPLY_TOOL, title="提交本单回答", meta={"ui": {"visibility": ["model", "app"]}},
           description="Submit the user's own answers to an open Monitor question. Reuse reply_id for retries. Never select options or approve on the user's behalf.")

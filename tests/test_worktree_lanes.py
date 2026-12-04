@@ -107,7 +107,7 @@ class WorktreeLaneTests(unittest.TestCase):
                     self.assertNotIn("worktree_lane", routing._dispatch_receipt(db, "room", "legacy", replayed=True))
                     self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], version)
                 with routing.connection(True) as db:
-                    self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 13)
+                    self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 14)
                     self.assertEqual(tuple(db.execute("SELECT requested_executor,requested_worktree_lane,worktree_lane "
                                                       "FROM jobs WHERE id='legacy'").fetchone()), (None, None, ""))
                     current = dict(db.execute("SELECT name,sql FROM sqlite_master WHERE type='trigger'"))

@@ -1192,9 +1192,9 @@ if sys.argv[1] != 'child':
         self.assertLessEqual(len(json.dumps(full, ensure_ascii=False).encode('utf-8')), 750_000)
         self.assertEqual((full['focus_session_id'], full['focus_dispatch_id'], full['changed']), ('target', 'first', True))
         # The focused turn and the snapshot now also carry the v9 interaction fields.
-        with patch.object(server, 'MAX_PAYLOAD_BYTES', 1100):
+        with patch.object(server, 'MAX_PAYLOAD_BYTES', 1200):
             small = server._compact_state(session_id='target', dispatch_id='first', opened_at_ms=1)
-        self.assertLessEqual(len(json.dumps(small, ensure_ascii=False).encode('utf-8')), 1100)
+        self.assertLessEqual(len(json.dumps(small, ensure_ascii=False).encode('utf-8')), 1200)
         session, = small['sessions']
         turn, = session['turns']
         self.assertEqual((session['session_id'], turn['turn_id'], turn['dispatch_id']), ('target', 't1', 'first'))
@@ -1745,7 +1745,7 @@ const feed = {querySelectorAll: () => []};
 const context = {
   window: {matchMedia: () => ({matches:true})},
   document: { getElementById: (id) => id === 'chat-feed' ? feed : null, querySelectorAll: () => [] },
-  app: null, refreshConversationMenu: undefined, stopFeedback: new Map(), expandedKeys: new Set(), userToggledTraces: new Map(), earlierEvents: new Map(),
+  app: null, refreshConversationMenu: undefined, stopFeedback: new Map(), expandedKeys: new Set(), userToggledTraces: new Map(), earlierEvents: new Map(), steerDrafts: new Map(),
   GEMINI_SVG: '', OPENAI_SVG: '', DSH_SVG: '', autoFollow: false, searchQuery: '', selectedSid: null,
   pinnedTarget: null, runningAtPinRelease: null,
 };

@@ -100,7 +100,8 @@ class Turn:
         self.seq = 0
         self.thread = self.turn = None
         self.pending = {}  # Monitor question id -> (typed RPC id, native method, questions)
-        self.steers = {}   # outbound request id -> claimed reply
+        self.steers = {}   # outbound request id -> claimed question reply
+        self.user_steers = {}  # outbound request id -> claimed general steer
         self.items = {}
         self.event_index = {}
         self.last_final_item = None
@@ -299,8 +300,52 @@ class Turn:
             self.send(dict(id=rpc, result=result))
             routing.mark_reply_delivered(rid)
 
+    def poll_steer(self):
+        # Cancellation outranks everything; an explicit question/approval pauses
+        # ordinary steering so the user's answer unblocks the native turn first.
+        if self.end or self.stop_deadline or not self.thread or not self.turn or self.active_questions:
+            return
+        steer = routing.claim_pending_steer(self.job["id"], self.job["attempt_id"])
+        if not steer:
+            return
+        try:
+            n = self.call("turn/steer", dict(threadId=self.thread, expectedTurnId=self.turn,
+                                             input=text_input(steer["message"])))
+        except (BrokenPipeError, OSError) as exc:
+            routing.mark_steer_unknown(steer["steer_id"], str(exc) or "连接已关闭")
+            raise
+        self.user_steers[n] = steer
+
+    def steer_event(self, steer):
+        stamp = routing.now_ms()
+        self.trace["events"].append(dict(kind="steer", ts="", text=steer["message"],
+                                         steer_id=steer["steer_id"], origin=steer.get("origin", "agent"),
+                                         started_ms=stamp))
+        self.trace["last_event_ms"] = stamp
+        self.dirty = True
+        self.flush(force=True)
+
     def handle(self, msg):
         if "method" not in msg:
+            steer = self.user_steers.pop(msg.get("id"), None)
+            if steer:
+                if "error" in msg:
+                    try:
+                        routing.mark_steer_failed(steer["steer_id"], str(msg["error"]))
+                    except ValueError:
+                        pass
+                elif msg.get("result", {}).get("turnId") == self.turn:
+                    try:
+                        routing.mark_steer_acked(steer["steer_id"])
+                    except ValueError:
+                        pass
+                    self.steer_event(steer)
+                else:
+                    try:
+                        routing.mark_steer_unknown(steer["steer_id"], "纠偏回执轮次不符")
+                    except ValueError:
+                        pass
+                return
             reply = self.steers.pop(msg.get("id"), None)
             if reply:
                 if msg.get("result", {}).get("turnId") == self.turn:
@@ -363,6 +408,8 @@ class Turn:
                 self.trace["events"].append(dict(kind="commentary", ts="", text=turn["error"]["message"]))
             self.finish_deadline = time.monotonic() + 3
             routing.close_open_questions_for_attempt(self.job["id"], self.job["attempt_id"], keep_text_for_continue=True)
+            # An in-flight ack can still promote unknown -> acked; unclaimed steers expire.
+            routing.finish_steer_attempt(self.job["id"], self.job["attempt_id"], reason="轮次已结束，纠偏送达情况未知")
 
     def execute(self):
         job = self.job
@@ -388,7 +435,7 @@ class Turn:
         self.persist(native_turn_id=self.turn)
         if not job["resume"]:
             codex_sidebar.group_unassigned(thread, self.startup, self.path.with_name("antigravity-monitor-section.lock"))
-        while not self.end or self.steers:
+        while not self.end or self.steers or self.user_steers:
             now = time.monotonic()
             self.flush()
             if now >= self.next_poll:
@@ -400,6 +447,7 @@ class Turn:
                         self.reject(rpc, kind)
                 if not self.stop_deadline:
                     self.poll_reply()
+                    self.poll_steer()
             if self.stop_deadline and now >= self.stop_deadline:
                 return "aborted"
             if self.finish_deadline and now >= self.finish_deadline:
@@ -487,6 +535,7 @@ def run(cli, job, trace, diagnostics, worker):
                              exit_code={"completed": 0, "aborted": 130, "failed": 1}[status])
                 dispatch_log.publish(path, entry)
                 routing.close_open_questions_for_attempt(job["id"], job["attempt_id"], keep_text_for_continue=True)
+                routing.finish_steer_attempt(job["id"], job["attempt_id"])
     finally:
         dispatch_log.cleanup_marker(cancel)
         dispatch_log.cleanup_marker(lease)

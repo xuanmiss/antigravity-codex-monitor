@@ -20,6 +20,9 @@ ROOT = pathlib.Path(__file__).resolve().parent
 EXECUTORS = ("codex", "dsh", "claude")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 CODEX_SPEEDS = ("inherit", "fast", "standard")
+# Older app-server workers publish the module-style transport name; newer callers
+# and fixtures use the compact form. Both mean the live-turn transport.
+APP_SERVER_TRANSPORTS = ("app_server", "codex_app_server")
 
 
 def now_ms():
@@ -176,6 +179,18 @@ def connection(write=False):
                     if name not in columns:
                         db.execute(f"ALTER TABLE jobs ADD COLUMN {name} {kind}")
                 db.execute("PRAGMA user_version=13")
+            if db.execute("PRAGMA user_version").fetchone()[0] < 14:
+                db.execute("""CREATE TABLE IF NOT EXISTS queued_steers (
+                    steer_id TEXT PRIMARY KEY,
+                    dispatch_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+                    attempt_id TEXT NOT NULL, conversation TEXT NOT NULL, message TEXT NOT NULL,
+                    origin TEXT NOT NULL CHECK(origin IN ('agent','panel')),
+                    state TEXT NOT NULL CHECK(state IN ('queued','claimed','acked','fallback_continue','unknown','expired','failed')),
+                    child_dispatch_id TEXT, delivery_note TEXT,
+                    created INTEGER NOT NULL, updated INTEGER NOT NULL)""")
+                db.execute("""CREATE INDEX IF NOT EXISTS open_steers
+                    ON queued_steers(dispatch_id,attempt_id,state)""")
+                db.execute("PRAGMA user_version=14")
             db.execute("CREATE INDEX IF NOT EXISTS job_scope ON jobs(conversation,status,created)")
         else:
             db.execute("BEGIN")
@@ -999,6 +1014,155 @@ def close_open_questions_for_attempt(dispatch_id, attempt_id, *, keep_text_for_c
             _close_open_questions(db, job, keep_text_for_continue)
 
 
+def app_server_transport(value):
+    return value in APP_SERVER_TRANSPORTS
+
+
+def can_steer(status, executor, transport):
+    return bool(status == "running" and executor == "codex" and app_server_transport(transport))
+
+
+def can_steer_job(row, trace=None):
+    transport = row["transport_kind"] if "transport_kind" in row.keys() else None
+    if not transport and trace:
+        transport = trace.get("transport_kind")
+    return can_steer(row["status"], row["executor"], transport)
+
+
+_STEER_FIELDS = ("steer_id", "dispatch_id", "attempt_id", "origin", "state", "child_dispatch_id",
+                 "delivery_note", "created", "updated")
+_STEER_DELIVERY = {"claimed": "accepted", "acked": "delivered", "unknown": "failed",
+                   "fallback_continue": "continued"}
+
+
+def _steer_receipt(row):
+    receipt = {key: row[key] for key in _STEER_FIELDS}
+    receipt["conversation_id"] = row["conversation"]
+    receipt["created_ms"] = row["created"]
+    receipt["updated_ms"] = row["updated"]
+    receipt["delivery_state"] = _STEER_DELIVERY.get(row["state"], row["state"])
+    return receipt
+
+
+def _steer_job(db, conversation, dispatch_id):
+    """Resolve a live steer target; only a running Codex app-server turn can be steered."""
+    job = db.execute("SELECT * FROM jobs WHERE id=? AND conversation=?", (dispatch_id, conversation)).fetchone()
+    if not job:
+        raise ValueError("当前对话找不到该派单")
+    if job["executor"] != "codex":
+        label = {"dsh": "DSH", "claude": "Claude"}.get(job["executor"], job["executor"] or "未指定执行器")
+        raise ValueError(f"实时纠偏仅支持运行中的 Codex app-server 派单（当前执行器为 {label}，不支持运行中插话）")
+    trace = json.loads(job["trace"])
+    transport = job["transport_kind"] if "transport_kind" in job.keys() else None
+    transport = transport or trace.get("transport_kind")
+    if not app_server_transport(transport):
+        raise ValueError("实时纠偏仅支持运行中的 Codex app-server 派单（Codex exec 不支持运行中插话）")
+    if job["status"] != "running":
+        raise ValueError(f"实时纠偏仅支持运行中的 Codex app-server 派单（该派单状态为 {job['status']}）")
+    return job
+
+
+def submit_steer(conversation, dispatch_id, message, *, attempt_id="", steer_id="", origin="agent"):
+    identity(conversation)
+    identity(dispatch_id)
+    if origin not in ("agent", "panel"):
+        raise ValueError("无效的纠偏来源")
+    if not isinstance(message, str) or not message.strip() or len(message) > 1_000_000:
+        raise ValueError("请提供非空的纠偏内容，最多 1,000,000 个字符")
+    sid = identity(steer_id) if steer_id else uuid.uuid4().hex
+    reap_interrupted()
+    with connection(True) as db:
+        old = db.execute("SELECT * FROM queued_steers WHERE steer_id=?", (sid,)).fetchone()
+        if old:
+            if (old["conversation"], old["dispatch_id"], old["message"]) != (conversation, dispatch_id, message):
+                raise ValueError("该 steer_id 已用于其他纠偏请求，请使用新的 steer_id")
+            return _steer_receipt(old)
+        job = _steer_job(db, conversation, dispatch_id)
+        attempt = job["attempt_id"] or ""
+        if attempt_id and attempt_id != attempt:
+            raise ValueError("纠偏执行轮次与派单不符")
+        stamp = now_ms()
+        db.execute("""INSERT INTO queued_steers
+            (steer_id,dispatch_id,attempt_id,conversation,message,origin,state,created,updated)
+            VALUES (?,?,?,?,?,?,'queued',?,?)""",
+            (sid, dispatch_id, attempt, conversation, message, origin, stamp, stamp))
+        return _steer_receipt(db.execute("SELECT * FROM queued_steers WHERE steer_id=?", (sid,)).fetchone())
+
+
+def claim_pending_steer(dispatch_id, attempt_id):
+    identity(dispatch_id)
+    with connection(True) as db:
+        row = db.execute("""SELECT s.* FROM queued_steers s JOIN jobs j ON j.id=s.dispatch_id
+            WHERE s.dispatch_id=? AND s.attempt_id=? AND s.attempt_id=coalesce(j.attempt_id,'')
+            AND j.status='running' AND s.state='queued'
+            ORDER BY s.created,s.rowid LIMIT 1""", (dispatch_id, attempt_id or "")).fetchone()
+        if row is None:
+            return None
+        db.execute("UPDATE queued_steers SET state='claimed',updated=? WHERE steer_id=? AND state='queued'",
+                   (now_ms(), row["steer_id"]))
+        current = db.execute("SELECT * FROM queued_steers WHERE steer_id=?", (row["steer_id"],)).fetchone()
+        return {**_steer_receipt(current), "message": current["message"]}
+
+
+def _get_steer(db, steer_id):
+    row = db.execute("SELECT * FROM queued_steers WHERE steer_id=?", (identity(steer_id),)).fetchone()
+    if row is None:
+        raise ValueError("找不到该纠偏回执")
+    return row
+
+
+def mark_steer_acked(steer_id):
+    with connection(True) as db:
+        row = _get_steer(db, steer_id)
+        if row["state"] == "acked":
+            return _steer_receipt(row)
+        if row["state"] not in ("queued", "claimed", "unknown"):
+            raise ValueError("该纠偏当前状态不能确认送达")
+        db.execute("UPDATE queued_steers SET state='acked',updated=?,delivery_note=NULL WHERE steer_id=?",
+                   (now_ms(), row["steer_id"]))
+        return _steer_receipt(_get_steer(db, row["steer_id"]))
+
+
+def mark_steer_unknown(steer_id, reason=""):
+    with connection(True) as db:
+        row = _get_steer(db, steer_id)
+        if row["state"] in ("acked", "unknown", "failed", "expired", "fallback_continue"):
+            return _steer_receipt(row)
+        if row["state"] not in ("queued", "claimed"):
+            raise ValueError("该纠偏当前状态不能标记为未知")
+        db.execute("""UPDATE queued_steers SET state='unknown',delivery_note=coalesce(delivery_note,?),updated=?
+                      WHERE steer_id=?""", (reason or "连接已关闭，送达情况未知", now_ms(), row["steer_id"]))
+        return _steer_receipt(_get_steer(db, row["steer_id"]))
+
+
+def mark_steer_failed(steer_id, reason=""):
+    with connection(True) as db:
+        row = _get_steer(db, steer_id)
+        if row["state"] in ("acked", "failed", "expired", "fallback_continue"):
+            return _steer_receipt(row)
+        if row["state"] not in ("queued", "claimed", "unknown"):
+            raise ValueError("该纠偏当前状态不能标记为失败")
+        db.execute("""UPDATE queued_steers SET state='failed',delivery_note=?,updated=? WHERE steer_id=?""",
+                   (reason or "Codex app-server 拒绝了本次纠偏", now_ms(), row["steer_id"]))
+        return _steer_receipt(_get_steer(db, row["steer_id"]))
+
+
+def _finish_steer_attempt(db, dispatch_id, attempt_id, *, reason="连接已关闭，送达情况未知"):
+    """Never replay an in-flight steer. Unclaimed work expires with the attempt."""
+    stamp = now_ms()
+    db.execute("""UPDATE queued_steers SET state='unknown',delivery_note=coalesce(delivery_note,?),updated=?
+                  WHERE dispatch_id=? AND attempt_id=? AND state='claimed'""",
+               (reason, stamp, dispatch_id, attempt_id or ""))
+    db.execute("""UPDATE queued_steers SET state='expired',delivery_note=coalesce(delivery_note,?),updated=?
+                  WHERE dispatch_id=? AND attempt_id=? AND state='queued'""",
+               ("任务已结束，纠偏未送达", stamp, dispatch_id, attempt_id or ""))
+
+
+def finish_steer_attempt(dispatch_id, attempt_id, *, reason="连接已关闭，送达情况未知"):
+    with connection(True) as db:
+        _finish_steer_attempt(db, dispatch_id, attempt_id, reason=reason)
+
+
 def attempt_cancelled(job_id, attempt):
     with connection() as db:
         row = db.execute("""SELECT cancel_requested FROM jobs
@@ -1277,6 +1441,7 @@ def reap_interrupted():
                 if updated.rowcount:
                     release_resources(db, row["id"], row["attempt_id"])
                     finish_question_attempt(db, row["id"], row["attempt_id"])
+                    _finish_steer_attempt(db, row["id"], row["attempt_id"], reason="任务已中断，纠偏送达情况未知")
                 if updated.rowcount and trace.get("event_store"):
                     db.execute("""UPDATE job_events SET event=json_set(event,'$.phase','interrupted')
                                   WHERE job_id=? AND json_extract(event,'$.phase')='waiting'""", (row["id"],))
@@ -1415,7 +1580,7 @@ def merge_sessions(sessions, limit, requested, repo_identity, format_time, conve
             if version >= 6:
                 columns += ",attempt_id,ended_ms"
             if version >= 9:
-                columns += ",native_session_id"
+                columns += ",native_session_id,transport_kind"
             columns += "," + lineage_columns(version)
         rows = {r["id"]: r for r in db.execute(f"""SELECT {columns} FROM jobs WHERE {where}
                 ORDER BY (status='running') DESC, CASE WHEN status='running' THEN started ELSE updated END DESC, rowid DESC LIMIT ?""", (*params, limit))}
@@ -1455,6 +1620,7 @@ def merge_sessions(sessions, limit, requested, repo_identity, format_time, conve
                     t["final_message"] = trace["final_message"]
                 t.update(turn_worker_fields(row, trace))
                 t.update(run_models.labels(row, trace))
+                t["can_steer"] = can_steer_job(row, trace)
                 if trace.get("workspace_kind"):
                     t["workspace_kind"] = trace["workspace_kind"]
                 if row["executor"] == "codex" and "codex_speed" in row.keys():
@@ -1468,13 +1634,17 @@ def merge_sessions(sessions, limit, requested, repo_identity, format_time, conve
                         others = [e for e in t["events"] if e["kind"] != "command"]
                         t["events"] = sorted(others + commands, key=lambda e: e.get("started_ms") or 0)
                         t["cmd_count"] = len(commands)
-                    if trace.get("transport_kind") == "codex_app_server" and trace.get("events"):
+                    transport = trace.get("transport_kind") or (row["transport_kind"] if "transport_kind" in row.keys() else None)
+                    if app_server_transport(transport) and trace.get("events"):
                         changes = [e for e in trace["events"] if e["kind"] == "file_change"]
                         notes = [e for e in trace["events"] if e["kind"] == "commentary"]
+                        steers = [e for e in trace["events"] if e["kind"] == "steer"]
+                        steer_ids = {e.get("steer_id") for e in steers if e.get("steer_id")}
                         texts = {e["text"] for e in notes}
                         others = [e for e in t["events"] if not (changes and e["kind"] == "file_change")
-                                  and not (e["kind"] == "commentary" and e.get("text") in texts)]
-                        t["events"] = sorted(others + changes + notes, key=lambda e: e.get("started_ms") or 0)
+                                  and not (e["kind"] == "commentary" and e.get("text") in texts)
+                                  and not (e["kind"] == "steer" and e.get("steer_id") in steer_ids)]
+                        t["events"] = sorted(others + changes + notes + steers, key=lambda e: e.get("started_ms") or 0)
                         if changes:
                             t["files"] = trace.get("files", [])
                 if row["status"] in ("failed", "aborted") or (
@@ -1513,6 +1683,7 @@ def merge_sessions(sessions, limit, requested, repo_identity, format_time, conve
         turn.update(turn_worker_fields(row, trace))
         turn.update(continuation[did])
         turn.update(run_models.labels(row, trace))
+        turn["can_steer"] = can_steer_job(row, trace)
         sessions.append(dict(session_id=did, dispatch_ids=[did], direction="ag_to_" + row["executor"], conversation_id=row["conversation"], executor=row["executor"],
                              cwd=cwd, project=project, project_root=project_root, project_key=project_key,
                              model=turn["model"], effort=turn["effort"], updated_ms=started if status == "running" else updated,

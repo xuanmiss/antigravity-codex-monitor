@@ -38,11 +38,12 @@ class DispatchTests(unittest.TestCase):
             self.assertEqual(hook.deliver(dict(timer, error="cancelled")), {})
             self.assertEqual(hook.deliver(wake), {})
             hook.deliver(timer)
-            notice = hook.deliver(wake)["injectSteps"][0]["systemMessage"]["systemMessage"]
             if cid == "B":
-                self.assertIn("unavailable", notice)
+                self.assertEqual(hook.deliver(wake), {})
+                self.assertFalse((folder / ".monitor-followup").exists())
                 self.assertFalse(list(folder.glob("monitor-result-*.json")))
                 continue
+            notice = hook.deliver(wake)["injectSteps"][0]["systemMessage"]["systemMessage"]
             self.assertIn("pending", notice)
             self.assertEqual(hook.deliver(wake), {})
             routing.choose(cid, "codex", "watched")
@@ -1012,7 +1013,7 @@ class DispatchTests(unittest.TestCase):
         self.assertIsNone(dispatch_status.summary("A", "job")["attempt_id"])
         routing.set_speed("A", "fast", "job")
         with routing.connection() as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 13)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 14)
         self.assertEqual(routing.context_state("A")["pending_choice"]["codex_speed"], "fast")
         routing.choose("A", "codex", "job")
         self.assertEqual(dashboard_server.build_state()["sessions"][0]["turns"][0]["codex_speed"], "fast")

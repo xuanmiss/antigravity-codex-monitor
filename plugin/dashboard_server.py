@@ -1048,6 +1048,7 @@ def build_state(limit=25, include_session_id="", include_dispatch_id="", *, conv
             turn.setdefault("pending_questions", [])
             turn.setdefault("latest_question_reply", None)
             turn.setdefault("can_continue", False)
+            turn.setdefault("can_steer", False)
             turn.setdefault("parent_dispatch_id", None)
             turn.setdefault("origin", "agent")
             latest = max(turn.get("last_event_ms") or 0, turn.get("started_ms") or 0, session.get("updated_ms") or 0)
@@ -1091,6 +1092,7 @@ def build_state(limit=25, include_session_id="", include_dispatch_id="", *, conv
             session.update(turns=owned, conversation_id=last["conversation_id"], status=last["status"],
                            dispatch_ids=[t["dispatch_id"] for t in owned if t.get("dispatch_id")])
         session["direction"] = session["turns"][-1]["direction"]
+        session["can_steer"] = any(turn.get("can_steer") for turn in session["turns"])
         session["model"] = session["turns"][-1].get("model", "")
         visible_sessions.append(session)
     sessions = visible_sessions
@@ -1308,8 +1310,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         action = {"/api/conversation/delete": "delete", "/api/dispatch/stop": "stop",
                   "/api/dispatch/continue": "continue", "/api/dispatch/question/reply": "question_reply",
+                  "/api/dispatch/steer": "steer",
                   "/api/update/install": "update", "/api/update/dismiss": "update"}.get(self.path)
-        reply_action = action in ("continue", "question_reply")
+        reply_action = action in ("continue", "question_reply", "steer")
         if not action:
             self.send_error(404)
             return
@@ -1352,6 +1355,15 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     effort=data.get("effort"), codex_speed=data.get("codex_speed"),
                     codex_model=data.get("codex_model"), claude_model=data.get("claude_model"))
                 result = {"dispatch_receipt": receipt, "requested": True}
+            elif action == "steer":
+                dispatch = routing.identity(data.get("dispatch_id"))
+                with routing.connection() as db:
+                    owner = db.execute("SELECT conversation FROM jobs WHERE id=?", (dispatch,)).fetchone() if db else None
+                if not owner or data.get("conversation_id", owner[0]) != owner[0]:
+                    raise ValueError("当前对话找不到该派单")
+                receipt = routing.submit_steer(owner[0], dispatch, data.get("message"),
+                    attempt_id=data.get("attempt_id", ""), steer_id=data.get("steer_id", ""), origin="panel")
+                result = {"steer_receipt": receipt, "requested": True}
             elif action == "stop":
                 result = stop_dispatch(data.get("dispatch_id"), data.get("run_token"), "")
             elif action == "delete":

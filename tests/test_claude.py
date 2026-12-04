@@ -496,7 +496,7 @@ class ClaudeUnitTests(unittest.TestCase):
             db.execute("PRAGMA user_version=10")
             db.execute(insert.format(column="requested_codex_model"), ("legacy", "codex", "gpt-5"))
         with routing.connection(True) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 13)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 14)
             self.assertEqual(tuple(db.execute(
                 "SELECT requested_codex_model,requested_claude_model FROM jobs WHERE id='legacy'").fetchone()),
                 ("gpt-5", None))
@@ -779,7 +779,7 @@ const feed = {querySelectorAll: () => []};
 const context = {
   window: {matchMedia: () => ({matches:true})},
   document: { getElementById: (id) => id === 'chat-feed' ? feed : null, querySelectorAll: () => [] },
-  app: null, refreshConversationMenu: undefined, stopFeedback: new Map(), expandedKeys: new Set(), userToggledTraces: new Map(), earlierEvents: new Map(),
+  app: null, refreshConversationMenu: undefined, stopFeedback: new Map(), expandedKeys: new Set(), userToggledTraces: new Map(), earlierEvents: new Map(), steerDrafts: new Map(),
   GEMINI_SVG: '', OPENAI_SVG: '<svg>codex</svg>', DSH_SVG: '<svg>dsh</svg>', CLAUDE_SVG: '<svg>claude</svg>',
   MINI_GEMINI_SVG: '', MINI_OPENAI_SVG: '', MINI_DSH_SVG: '', MINI_CLAUDE_SVG: '', MINI_ARROW_SVG: '',
   autoFollow: false, searchQuery: '', selectedSid: null, pinnedTarget: null, runningAtPinRelease: null,

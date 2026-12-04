@@ -13,6 +13,7 @@ type FileSummary = { path: string; kind: string };
 type DiffChange = { path: string; kind: string; diff: string };
 type TurnEvent =
   | { kind: 'commentary'; ts: string; text: string }
+  | { kind: 'steer'; ts: string; text: string; steer_id?: string; origin?: 'agent' | 'panel'; started_ms?: number }
   | { kind: 'command'; call_id?: string; tool?: string; is_shell?: boolean; phase?: 'waiting' | 'returned' | 'error' | 'interrupted'; started_ms?: number; ts: string; cmd: string; exit_code: number | null; duration_s: number | null; output: string }
   | { kind: 'file_change'; ts: string; changes: DiffChange[] };
 type TokenStats = { input?: number; cached?: number; output?: number; reasoning?: number; total: number; scope?: 'request' | 'session' | 'turn' };
@@ -49,6 +50,7 @@ type Turn = {
   parent_dispatch_id?: string | null;
   origin?: 'agent' | 'panel';
   can_continue?: boolean;
+  can_steer?: boolean;
   continue_revision?: string;
   started_ms: number | null;
   started_fmt: string;
@@ -76,6 +78,7 @@ type Turn = {
 type Session = {
   session_id: string;
   executor?: Executor;
+  can_steer?: boolean;
   conversation_id?: string;
   dispatch_ids?: string[];
   direction?: 'ag_to_codex' | 'ag_to_dsh' | 'ag_to_claude' | 'local_codex';
@@ -157,6 +160,8 @@ type EventPage = { start: number; end: number; events: TurnEvent[] };
 const earlierEvents = new Map<string, EventPage>();
 type ReplyDraft = { text: string; dispatchId: string; error: string; sending: boolean };
 const replyDrafts = new Map<string, ReplyDraft>();
+type SteerDraft = { text: string; steerId: string; error: string; sending: boolean };
+const steerDrafts = new Map<string, SteerDraft>();
 type Answer = {selected: string[]; text: string};
 type QuestionDraft = {address: QuestionAddress; question?: PendingQuestion; answers: Answer[]; replyId: string;
   sending: boolean; error: string; receipt?: QuestionReceipt};
@@ -1457,7 +1462,7 @@ function render(focusedTurn?: Turn, cohort = computeMultiTaskCohort(state.sessio
     const inspectingLive = current && !current.conversation_id &&
       (current.status === 'running' || (cohort.length >= 2 && cohort.includes(current)));
     if (!state.conversation_id && running && nextRunningKey !== lastRunningJumpKey && (!inspectingLive || runningAtPinRelease)
-        && !document.activeElement?.closest('.reply-compose, .question-card')) {
+        && !document.activeElement?.closest('.reply-compose, .question-card, .steer-compose')) {
       runningAtPinRelease = null;
       lastRunningJumpKey = nextRunningKey;
       selectedSid = running.session_id;
@@ -1782,6 +1787,13 @@ function render(focusedTurn?: Turn, cohort = computeMultiTaskCohort(state.sessio
       const stepsHtml = displayed
         .map((ev, eIdx) => {
           const eKey = ev.kind === 'command' && ev.call_id ? `${tKey}:call:${ev.call_id}` : `${tKey}:ev:${before + eIdx}`;
+          if (ev.kind === 'steer') {
+            return `
+              <div class="step step-steer">
+                <span class="step-icon">🎯</span>
+                <div class="step-text"><span class="steer-tag">运行中纠偏</span>${formatRichText(ev.text)}</div>
+              </div>`;
+          }
           if (ev.kind === 'commentary') {
             return `
               <div class="step step-note">
@@ -1876,6 +1888,10 @@ function render(focusedTurn?: Turn, cohort = computeMultiTaskCohort(state.sessio
 
       const cancelKey = tKey + ':cancel:' + received.cancel_token;
       const stopState = received.cancel_token ? stopFeedback.get(received.cancel_token) : undefined;
+      const steerDispatch = received.dispatch_id;
+      const steerDraft = steerDispatch ? steerDrafts.get(steerDispatch) : undefined;
+      const steerEnabled = received.can_steer === true && received.status === 'running'
+        && !!steerDispatch && !!received.conversation_id;
       const codexBubble = `
         <div class="msg-row ${executorOnRight ? 'from-right' : 'from-left'}">
           <div class="msg-col ${executorOnRight ? 'exec-right-col' : 'codex-col'}">
@@ -1884,6 +1900,10 @@ function render(focusedTurn?: Turn, cohort = computeMultiTaskCohort(state.sessio
             <div class="exec-content ${executorOnRight ? 'exec-align-right' : 'exec-align-left'}">
               ${(received.status === 'running' || received.worker_running) && received.cancel_token && received.dispatch_id ? `<details class="workspace-path" data-key="${esc(cancelKey)}" ${expandedKeys.has(cancelKey) ? 'open' : ''}>
                 <summary>中止本单</summary><button type="button" class="older-events" data-stop-job="${esc(received.dispatch_id)}" data-run="${esc(received.cancel_token)}"${stopState?.pending ? ' disabled' : ''}>${esc(stopState?.message || `确认中止这笔 ${executorName} 任务`)}</button></details>` : ''}
+              ${steerEnabled && steerDispatch ? `<form class="steer-compose" data-steer="${esc(steerDispatch)}">
+                <textarea rows="1" data-editor="steer:${esc(steerDispatch)}" maxlength="1000000" aria-label="运行中纠偏" placeholder="运行中纠偏 / 补充指令…">${esc(steerDraft?.text || '')}</textarea>
+                <div class="steer-actions"><small>${esc(steerDraft?.error || (steerDraft?.sending ? '发送中…' : '仅运行中的 Codex app-server 支持实时纠偏。'))}</small><button type="submit"${steerDraft?.sending || !steerDraft?.text.trim() ? ' disabled' : ''}>${steerDraft?.sending ? '发送中…' : '发送纠偏'}</button></div>
+                <p role="alert" hidden></p></form>` : ''}
               ${t.workspace_kind === 'worktree' ? `<details class="workspace-path" data-key="${esc(tKey)}:worktree" ${expandedKeys.has(tKey + ':worktree') ? 'open' : ''}><summary>本对话的 Git 工作副本</summary><code>${esc(t.cwd)}</code></details>` : ''}
               ${usageDetails(t.tokens, t === latest ? sess.tokens_used : undefined, tKey + ':usage')}
               ${
@@ -1953,6 +1973,7 @@ function render(focusedTurn?: Turn, cohort = computeMultiTaskCohort(state.sessio
   });
   lastRoundMarkup = blocks;
   feedEl.querySelectorAll<HTMLFormElement>('form[data-parent]').forEach(form => syncReply(form));
+  feedEl.querySelectorAll<HTMLFormElement>('form[data-steer]').forEach(form => syncSteer(form));
   feedEl.querySelectorAll<HTMLFormElement>('form[data-question]').forEach(syncQuestion);
   lastRenderedSid = sess.session_id;
   paintRunningMeters();
@@ -2092,7 +2113,7 @@ function applyIncoming(next: DashboardState, preserveSelection = false): void {
     const currentSelected = scoped.find(s => s.session_id === selectedSid);
     const keepSelection = !reset && currentSelected &&
       (currentSelected.status === 'running' || currentSelected.session_id === inspectedSession);
-    if (!preserveSelection && !keepSelection && autoFollow && newest && !pinnedTarget && !document.activeElement?.closest('.reply-compose, .question-card')
+    if (!preserveSelection && !keepSelection && autoFollow && newest && !pinnedTarget && !document.activeElement?.closest('.reply-compose, .question-card, .steer-compose')
         && (!reset || newest.s.status === 'running' && !viewedConversation)) selectedSid = newest.s.session_id;
     if (ordered.length) followedStart = Math.max(followedStart, ordered[0].started);
     observedRounds = new Set(ordered.map((r) => r.key));
@@ -2732,6 +2753,71 @@ async function sendReply(form: HTMLFormElement): Promise<void> {
   }
 }
 
+function steerTurn(dispatch: string) {
+  return state.sessions?.find(s => s.session_id === selectedSid)?.turns.find(t => t.dispatch_id === dispatch);
+}
+
+function syncSteer(form: HTMLFormElement): void {
+  const dispatch = form.dataset.steer!;
+  const turn = steerTurn(dispatch);
+  const draft = steerDrafts.get(dispatch);
+  const input = form.querySelector('textarea')!;
+  const text = draft?.text || '';
+  if (input.value !== text) input.value = text;
+  input.readOnly = !!draft?.sending;
+  input.setCustomValidity(text.trim() ? '' : '请先填写纠偏内容。');
+  const button = form.querySelector('button')!;
+  const live = turn?.can_steer === true && turn.status === 'running';
+  button.disabled = !!draft?.sending || !text.trim() || !live;
+  button.textContent = draft?.sending ? '发送中…' : '发送纠偏';
+  form.querySelector('small')!.textContent = live
+    ? draft?.sending ? '发送中…' : '纠偏会插入当前 Codex 轮次，不重启任务。'
+    : '仅运行中的 Codex app-server 支持实时纠偏。';
+  const error = form.querySelector('p')!;
+  error.textContent = draft?.error || '';
+  error.hidden = !error.textContent;
+}
+
+async function sendSteer(form: HTMLFormElement): Promise<void> {
+  const dispatch = form.dataset.steer!;
+  const draft = steerDrafts.get(dispatch);
+  const turn = steerTurn(dispatch);
+  if (!draft?.text.trim() || draft.sending || !turn?.conversation_id || turn.can_steer !== true) return;
+  draft.steerId ||= crypto.randomUUID();
+  const args = {dispatch_id:dispatch, message:draft.text, conversation_id:turn.conversation_id,
+    steer_id:draft.steerId};
+  draft.sending = true;
+  draft.error = '';
+  syncSteer(form);
+  try {
+    type SteerResult = {steer_receipt?: {steer_id:string; delivery_state:string; state:string}; requested?: boolean; error?:string};
+    let result: SteerResult | undefined;
+    if (isWebMode) {
+      const response = await fetch('/api/dispatch/steer', {method:'POST',
+        headers:{'Content-Type':'application/json', 'X-Monitor-Action':'steer'}, body:JSON.stringify(args)});
+      result = await response.json();
+      if (!response.ok) throw Error(result?.error || '发送失败，请重试');
+    } else {
+      if (!app || !connected) throw Error('面板尚未连接，请稍后重试');
+      const response = await app.callServerTool({name:'steer_monitor_dispatch', arguments:args});
+      result = response.structuredContent as SteerResult;
+      if (response.isError) throw Error(result?.error || '发送失败，请重试');
+    }
+    if (result?.steer_receipt?.steer_id !== draft.steerId) throw Error('未收到匹配的纠偏回执，请重试');
+    steerDrafts.delete(dispatch);
+    lastFingerprint = '';
+    void pollNow();
+  } catch (error) {
+    draft.error = error instanceof Error ? error.message : String(error);
+    lastFingerprint = '';
+    void pollNow();
+  } finally {
+    draft.sending = false;
+    const current = document.querySelector<HTMLFormElement>(`form[data-steer="${CSS.escape(dispatch)}"]`);
+    if (current) syncSteer(current);
+  }
+}
+
 function wireControls(): void {
   const feed = document.getElementById('chat-feed');
   document.addEventListener?.('selectionchange', () => {
@@ -2768,6 +2854,19 @@ function wireControls(): void {
       editQuestion(input.form, input);
       return;
     }
+    if (input.form?.dataset.steer) {
+      const dispatch = input.form.dataset.steer!;
+      const draft = steerDrafts.get(dispatch);
+      if (input.value !== (draft?.text || '')) {
+        if (input.value) {
+          steerDrafts.set(dispatch, {text:input.value, steerId:'', error:'', sending:false});
+        } else {
+          steerDrafts.delete(dispatch);
+        }
+      }
+      syncSteer(input.form);
+      return;
+    }
     const form = input.closest<HTMLFormElement>('form[data-parent]');
     if (!form || !input.matches('textarea')) return;
     const parent = form.dataset.parent!;
@@ -2789,6 +2888,7 @@ function wireControls(): void {
     event.preventDefault();
     const form = event.target as HTMLFormElement;
     if (form.dataset.question) void sendQuestion(form);
+    else if (form.dataset.steer) void sendSteer(form);
     else void sendReply(form);
   });
   document.getElementById('mt-expand-btn')?.addEventListener('click', () => {

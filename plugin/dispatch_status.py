@@ -1,4 +1,4 @@
-"""Read one routed dispatch without building the dashboard or returning its event log."""
+"""Read routed dispatches without building the dashboard or returning their event logs."""
 import hashlib
 import json
 from contextlib import nullcontext
@@ -6,6 +6,21 @@ from contextlib import nullcontext
 import dashboard_server
 import routing
 import run_models
+
+
+TERMINAL_STATES = {"completed": "done", "failed": "failed", "aborted": "aborted"}
+
+
+def project_agent_state(status, pending_questions=None):
+    if status in TERMINAL_STATES:
+        return TERMINAL_STATES[status]
+    if status == "pending" or pending_questions:
+        return "blocked"
+    return "working" if status == "running" else "unavailable"
+
+
+class _DispatchUnavailable(ValueError):
+    pass
 
 
 def _job(conversation, dispatch_id, db=None):
@@ -19,7 +34,9 @@ def _job(conversation, dispatch_id, db=None):
             registered = "native_session_id," if version >= 9 else ""
             interaction = "interaction_revision" if version >= 9 else "0"
             native_fields = "native_turn_id,native_rollout_path" if version >= 9 else "NULL AS native_turn_id,NULL AS native_rollout_path"
-            row = db.execute(f"""SELECT executor,status,cwd,started,updated,{native_fields},{lineage},
+            transport = "transport_kind" if version >= 9 else "NULL AS transport_kind"
+            row = db.execute(f"""SELECT executor,status,cwd,started,updated,{native_fields},{transport},
+                json_extract(trace,'$.transport_kind') AS trace_transport,{lineage},
                 {routing.lane_column(version)},{launch} AS launch_model,
                 {attempt} AS attempt_id, json_extract(trace,'$.handoff_from') AS handoff_from,
                 json_extract(trace,'$.workdir') AS workdir, json_extract(trace,'$.model') AS trace_model,
@@ -40,7 +57,7 @@ def _job(conversation, dispatch_id, db=None):
                     if note:
                         job["last_note"] = note[0]
                 return job
-    raise ValueError("当前对话找不到这笔派单，请核对派单编号。")
+    raise _DispatchUnavailable("当前对话找不到这笔派单，请核对派单编号。")
 
 
 def _codex_turn(job, dispatch_id, db=None):
@@ -76,18 +93,57 @@ def _codex_turn(job, dispatch_id, db=None):
             return turn
 
 
-def summary(conversation, dispatch_id, *, db=None, reconcile=True):
+def _needs_reconcile(job):
+    return job["status"] == "running" and routing.now_ms() - job["updated"] > 15000
+
+
+def summary(conversation, dispatch_id, *, db=None, reconcile=True, lightweight: bool = False):
     routing.identity(conversation)
     routing.identity(dispatch_id)
     job = _job(conversation, dispatch_id, db)
-    if db is None and reconcile and job["status"] == "running" and routing.now_ms() - job["updated"] > 15000:
+    if db is None and reconcile and _needs_reconcile(job):
         routing.reap_interrupted()
         job = _job(conversation, dispatch_id)
-    terminal = job["status"] in ("completed", "aborted", "failed")
+    return _summary(conversation, dispatch_id, job, db, lightweight=lightweight)
+
+
+def batch_summary(conversation, dispatch_ids, *, db=None, reconcile=True, max_items=20):
+    routing.identity(conversation)
+    targets = {}
+    for dispatch in dispatch_ids:
+        if len(targets) >= max_items:
+            break
+        targets[routing.identity(dispatch)] = None
+
+    def read_jobs(connection):
+        for dispatch in targets:
+            try:
+                targets[dispatch] = _job(conversation, dispatch, connection)
+            except _DispatchUnavailable:
+                targets[dispatch] = None
+
+    if not targets:
+        return []
+    with (nullcontext(db) if db is not None else routing.connection()) as connection:
+        read_jobs(connection)
+    if db is None and reconcile and any(job and _needs_reconcile(job) for job in targets.values()):
+        routing.reap_interrupted()
+        with routing.connection() as connection:
+            read_jobs(connection)
+    return [
+        _summary(conversation, dispatch, job, db, lightweight=job["status"] not in TERMINAL_STATES)
+        if job else dict(dispatch_id=dispatch, status="unavailable", agent_state="unavailable")
+        for dispatch, job in targets.items()
+    ]
+
+
+def _summary(conversation, dispatch_id, job, db, *, lightweight):
+    status = job["status"]
+    terminal = status in TERMINAL_STATES
     model = job["trace_model"] if job["executor"] in ("dsh", "claude") else None
     source = "recorded" if model else None
     reply = job["reply"] or ""
-    if terminal and job["session_id"] and job["started"]:
+    if not lightweight and terminal and job["session_id"] and job["started"]:
         if job["executor"] == "codex":
             turn = _codex_turn(job, dispatch_id, db)
             if turn:
@@ -110,6 +166,10 @@ def summary(conversation, dispatch_id, *, db=None, reconcile=True):
     if job["worktree_lane"]:
         result["worktree_lane"] = job["worktree_lane"]
     pending = job["pending_questions"]
+    blocked_reason = "pending_executor" if status == "pending" else "pending_question" if pending else None
+    result.update(agent_state=project_agent_state(status, pending), blocked_reason=blocked_reason)
+    result["can_steer"] = routing.can_steer(status, job["executor"],
+                                            job["transport_kind"] or job["trace_transport"])
     result.update(interaction_revision=job["interaction_revision"], interaction_state="awaiting_user" if pending else job["status"],
                   pending_questions=pending, pending_question=pending[0] if pending else None,
                   latest_question_reply=job["latest_question_reply"])
