@@ -1,6 +1,6 @@
 {
   "name": "antigravity-codex-monitor",
-  "version": "2.4.0",
+  "version": "2.5.0",
   "description": "Dispatch local tasks to Codex, DeepSeek Harness (DSH), or Claude Code CLI and monitor their commands, diffs, and usage inside Antigravity.",
   "license": "MIT",
   "author": "Lyl101010",
