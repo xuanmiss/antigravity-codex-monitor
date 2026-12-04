@@ -56,13 +56,13 @@ class ConversationDeletionTests(unittest.TestCase):
     def test_native_deletion_leaves_unrelated_writes_and_launcher_lock_available(self):
         self.job("first", "session-1")
         token = self.call("first")["confirmation"]
-        def while_deleting(native):
-            self.assertEqual(native, "session-1")
+        def while_deleting(family):
+            self.assertEqual(family, {"session-1"})
             self.job("other", "session-2")
             with dispatch_log.locked(dispatch_log.log_path().with_suffix(".json.os-lock"), wait=False):
                 with routing.connection() as db:
-                    self.assertTrue(db.execute("SELECT 1 FROM deleting_sessions WHERE native=?", (native,)).fetchone())
-        with patch.object(deletion, "delete_dsh", side_effect=while_deleting):
+                    self.assertTrue(db.execute("SELECT 1 FROM deleting_sessions WHERE native=?", ("session-1",)).fetchone())
+        with patch.object(deletion, "delete_dsh_family", side_effect=while_deleting):
             self.assertTrue(self.call("first", token)["deleted"])
         with routing.connection() as db:
             self.assertTrue(db.execute("SELECT 1 FROM jobs WHERE id='other'").fetchone())
@@ -188,6 +188,56 @@ class ConversationDeletionTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 deletion.delete_claude(sid)
         self.assertTrue(marker.exists())
+
+    def test_filter_history_preserves_inode_and_live_append(self):
+        home = self.root / "claude-home"
+        home.mkdir()
+        sid = "claude-session-live"
+        keep = json.dumps({"sessionId": "other", "display": "keep"})
+        history = home / "history.jsonl"
+        history.write_bytes((json.dumps({"sessionId": sid, "display": "drop"}) + "\n" + keep + "\n").encode())
+        inode = os.stat(history).st_ino
+        # A writer that opened the file before deletion keeps its O_APPEND inode live.
+        with history.open("ab") as appender:
+            deletion._filter_history(history, {sid})
+            self.assertEqual(os.stat(history).st_ino, inode)
+            appender.write((keep + "\n").encode())
+            appender.flush()
+        self.assertEqual(history.read_bytes(), (keep + "\n" + keep + "\n").encode())
+        # Nothing matches: the file must not be rewritten or truncated.
+        before = history.read_bytes()
+        deletion._filter_history(history, sid)
+        self.assertEqual(history.read_bytes(), before)
+
+    def test_dsh_family_handoff_is_atomic_when_ancestor_is_busy(self):
+        old, new = "session-ancestor", "session-successor"
+        folders = {}
+        for sid in (old, new):
+            folder = self.root / "dsh/sessions/project" / sid
+            folder.mkdir(parents=True)
+            (folder / "session.v4.jsonl.zstd").write_bytes(b"test")
+            folders[sid] = folder
+            cache = self.root / "dsh/storages/session_projcache/sessions" / (sid + ".json")
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            cache.write_text("test")
+            pending = self.root / "dsh/antigravity-monitor/pending" / (sid + ".json")
+            pending.parent.mkdir(parents=True, exist_ok=True)
+            pending.write_text("{}")
+        self.job("round-old", old)
+        self.job("round-new", new, resume=old, handoff=old)
+        token = self.call("round-new")["confirmation"]
+        with deletion.dsh_lease(folders[old]):
+            with self.assertRaises(ValueError) as raised:
+                deletion.deletion(dispatch_id="round-new", session_id="round-new",
+                                  conversation_id="owner", confirmation=token)
+        self.assertIn("DSH 正在使用这段对话", str(raised.exception))
+        # The successor must survive untouched because its ancestor could not be leased.
+        for sid in (old, new):
+            self.assertTrue(folders[sid].is_dir())
+            self.assertTrue((folders[sid] / "session.v4.jsonl.zstd").exists())
+            self.assertTrue((self.root / "dsh/storages/session_projcache/sessions" / (sid + ".json")).exists())
+            self.assertTrue((self.root / "dsh/antigravity-monitor/pending" / (sid + ".json")).exists())
+            self.assertFalse((self.root / "dsh/antigravity-monitor/pending" / ("removed-" + sid + ".json")).exists())
 
     def test_handoff_chain_deletes_prior_dsh_sessions_and_jobs(self):
         natives = ("session-old", "session-mid", "session-new")

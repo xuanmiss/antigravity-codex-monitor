@@ -2,7 +2,7 @@
 
 **简体中文** · [English](./README.en.md)
 
-[![Version](https://img.shields.io/badge/version-2.3.4-3D6470.svg)](https://github.com/Lyl101010/antigravity-codex-monitor)
+[![Version](https://img.shields.io/badge/version-2.4.0-3D6470.svg)](https://github.com/Lyl101010/antigravity-codex-monitor)
 [![Antigravity](https://img.shields.io/badge/Antigravity-2.x%20MCP%20App-C96442.svg)](https://github.com/Lyl101010/antigravity-codex-monitor)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-4B5563.svg)](https://github.com/Lyl101010/antigravity-codex-monitor)
 [![Zero Patch](https://img.shields.io/badge/Zero%20CDP%20%2F%20No%20ASAR-2E7D5B.svg)](https://github.com/Lyl101010/antigravity-codex-monitor)
@@ -216,7 +216,7 @@ python install.py verify
 | `ANTIGRAVITY_MONITOR_CODEX_MODEL_POLICY` | 覆盖面板策略：`inherit_only` 或 `allow_override` | 默认跟随配置，面板可切换 |
 | `ANTIGRAVITY_MONITOR_CODEX_MODEL` | 仅为监控派单固定某个 Codex 模型 | 跟随本机 Codex CLI 默认配置 |
 | `ANTIGRAVITY_MONITOR_CLAUDE_MODEL` | 仅为监控派单固定某个 Claude 模型（单次可用 `claude_model` 覆盖当单） | 跟随本机 Claude Code CLI 默认配置 |
-| `ANTIGRAVITY_MONITOR_CLAUDE_TIMEOUT_S` | 单轮 Claude headless 执行的超时秒数 | 使用内置默认值 |
+| `ANTIGRAVITY_MONITOR_CLAUDE_TIMEOUT_S` | 单轮 Claude headless 执行的超时秒数 | 默认 `0`（不限超时） |
 | `ANTIGRAVITY_MONITOR_DSH_STORED_AUTH=1` | 允许复用 DSH Desktop 已保存的登录凭据 | 默认关闭，按需开启 |
 | `ANTIGRAVITY_MONITOR_WRITE_SANDBOX` | Codex 与 DSH 写任务默认完全访问；设为 `workspace-write` 可限制在工作区内。Claude 在 `workspace-write` 下仅使用 `acceptEdits` 工具白名单，**不提供 OS 目录隔离**，不能阻止访问工作区外路径。已有设置在升级时保留 | `full-access`（只读派单使用 `read-only`） |
 

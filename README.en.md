@@ -2,7 +2,7 @@
 
 [简体中文](./README.md) · **English**
 
-[![Version](https://img.shields.io/badge/version-2.3.4-3D6470.svg)](https://github.com/Lyl101010/antigravity-codex-monitor)
+[![Version](https://img.shields.io/badge/version-2.4.0-3D6470.svg)](https://github.com/Lyl101010/antigravity-codex-monitor)
 [![Antigravity](https://img.shields.io/badge/Antigravity-2.x%20MCP%20App-C96442.svg)](https://github.com/Lyl101010/antigravity-codex-monitor)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-4B5563.svg)](https://github.com/Lyl101010/antigravity-codex-monitor)
 [![Zero Patch](https://img.shields.io/badge/Zero%20CDP%20%2F%20No%20ASAR-2E7D5B.svg)](https://github.com/Lyl101010/antigravity-codex-monitor)
@@ -193,7 +193,7 @@ Add any of these under `mcpServers.monitor.env` in `~/.gemini/config/plugins/ant
 | `ANTIGRAVITY_MONITOR_CODEX_MODEL_POLICY` | Override the panel policy with `inherit_only` or `allow_override` | Follow configuration, editable in the panel |
 | `ANTIGRAVITY_MONITOR_CODEX_MODEL` | Pin a Codex model for monitor dispatches only | Uses local Codex CLI config |
 | `ANTIGRAVITY_MONITOR_CLAUDE_MODEL` | Pin a Claude model for monitor dispatches only (a single dispatch can override it with `claude_model`) | Uses local Claude Code CLI config |
-| `ANTIGRAVITY_MONITOR_CLAUDE_TIMEOUT_S` | Headless Claude turn timeout in seconds | Built-in default |
+| `ANTIGRAVITY_MONITOR_CLAUDE_TIMEOUT_S` | Headless Claude turn timeout in seconds | Disabled by default (`0`) |
 | `ANTIGRAVITY_MONITOR_DSH_STORED_AUTH=1` | Opt in to credentials saved in DSH Desktop | Disabled |
 | `ANTIGRAVITY_MONITOR_WRITE_SANDBOX` | Codex and DSH write tasks use full access by default; `workspace-write` restricts them to the workspace. For Claude, `workspace-write` only selects `acceptEdits` plus an allowed-tool list and **provides no OS directory isolation**, so it cannot block paths outside the workspace. Upgrades preserve explicit settings. | `full-access` (read-only dispatches use `read-only`) |
 

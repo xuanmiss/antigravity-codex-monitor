@@ -36,7 +36,7 @@ LATEST_METADATA = f"https://github.com/{REPO}/releases/latest/download/monitor-u
 NOTICE_FILE = "major-upgrade.json"
 MAX_ZIP = 32 * 1024 * 1024
 MAX_UNPACKED = 128 * 1024 * 1024
-MAJOR_MESSAGE = "2.x 新增 DeepSeek Harness（DSH）。你可以继续只用 Codex，也可以安装 DSH 后在每个对话中选择执行器。"
+MAJOR_MESSAGE = "2.x 新增 DeepSeek Harness（DSH）与 Claude Code CLI。你可以继续只用 Codex，也可以安装 DSH 或 Claude Code 后在每个对话中选择执行器。"
 
 
 def version_number(value):

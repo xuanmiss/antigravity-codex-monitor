@@ -8,7 +8,6 @@ import sqlite3
 import subprocess
 import queue
 import sys
-import tempfile
 import time
 from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
@@ -154,77 +153,125 @@ def safe_child(root, path):
 
 
 def delete_dsh(sid):
-    if not re.fullmatch(r"session-[A-Za-z0-9_-]{1,128}", sid):
-        raise ValueError("DSH 会话编号无效")
+    delete_dsh_family([sid])
+
+
+def delete_dsh_family(sids):
+    """Validate and lease every member of the family before deleting any of it."""
     home = Path(os.path.abspath(dsh_groups.home()))
     sessions = safe_child(home, home / "sessions")
-    folders = list(sessions.glob("*/" + sid))
-    if len(folders) > 1:
-        raise ValueError("找到多个同编号的 DSH 会话目录，请核对后重试")
     pending = safe_child(home, home / "antigravity-monitor/pending")
-    pending.mkdir(parents=True, exist_ok=True)
-    cache = safe_child(home, home / "storages/session_projcache/sessions" / (sid + ".json"))
-    if folders:
-        directory = safe_child(sessions, folders[0])
-        safe_child(directory, directory / "session.lock")
-        with dsh_lease(directory):
-            shutil.rmtree(directory)
-    cache.unlink(missing_ok=True)
-    (pending / (sid + ".json")).unlink(missing_ok=True)
-    # WorkspaceRegistry is owned by the desktop process. Consume this even after an offline deletion.
-    dsh_groups.atomic_write(pending / ("removed-" + sid + ".json"), json.dumps({"session": sid}).encode())
+    targets = []
+    # Phase 1: reject an unsafe member or a busy lease before touching the successor.
+    with ExitStack() as leases:
+        for sid in sorted(set(sids)):
+            if not re.fullmatch(r"session-[A-Za-z0-9_-]{1,128}", sid):
+                raise ValueError("DSH 会话编号无效")
+            folders = list(sessions.glob("*/" + sid))
+            if len(folders) > 1:
+                raise ValueError("找到多个同编号的 DSH 会话目录，请核对后重试")
+            cache = safe_child(home, home / "storages/session_projcache/sessions" / (sid + ".json"))
+            directory = None
+            if folders:
+                directory = safe_child(sessions, folders[0])
+                safe_child(directory, directory / "session.lock")
+                leases.enter_context(dsh_lease(directory))
+            targets.append((sid, directory, cache))
+        # Phase 2: every validation and lease succeeded, so cleanup cannot be half-done.
+        pending.mkdir(parents=True, exist_ok=True)
+        for sid, directory, cache in targets:
+            if directory is not None:
+                shutil.rmtree(directory)
+            cache.unlink(missing_ok=True)
+            (pending / (sid + ".json")).unlink(missing_ok=True)
+            # WorkspaceRegistry is owned by the desktop process. Consume this even after an offline deletion.
+            dsh_groups.atomic_write(pending / ("removed-" + sid + ".json"), json.dumps({"session": sid}).encode())
 
 
-def _filter_history(path, sid):
-    """Drop the selected session's lines while keeping every other byte-for-byte line."""
-    data = path.read_bytes()
-    kept = []
-    for line in data.splitlines(keepends=True):
-        try:
-            record = json.loads(line)
-        except (UnicodeDecodeError, ValueError):
-            kept.append(line)
-            continue
-        if isinstance(record, dict) and record.get("sessionId") == sid:
-            continue
-        kept.append(line)
-    fd, name = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
-    tmp = Path(name)
-    try:
-        with os.fdopen(fd, "wb") as stream:
+def _filter_history(path, sids):
+    """Drop the selected sessions' lines while keeping every other byte-for-byte line."""
+    target_sids = {sids} if isinstance(sids, str) else set(sids)
+    if not target_sids:
+        return
+    # Serialize with Monitor's own writers and rewrite in place so running Claude
+    # processes with O_APPEND keep referencing the same inode.
+    with dispatch_log.locked(path.parent / ".history.jsonl.lock"):
+        with path.open("r+b") as stream:
+            try:
+                import fcntl
+            except ImportError:
+                fcntl = None
+            if fcntl is not None and hasattr(fcntl, "flock"):
+                fcntl.flock(stream.fileno(), fcntl.LOCK_EX)
+            data = stream.read()
+            kept = []
+            removed = 0
+            for line in data.splitlines(keepends=True):
+                try:
+                    record = json.loads(line)
+                except (UnicodeDecodeError, ValueError):
+                    kept.append(line)
+                    continue
+                if isinstance(record, dict) and record.get("sessionId") in target_sids:
+                    removed += 1
+                    continue
+                kept.append(line)
+            if removed == 0:
+                return
+            stream.seek(0)
             stream.write(b"".join(kept))
-        os.replace(tmp, path)
-    finally:
-        tmp.unlink(missing_ok=True)
+            stream.truncate()
+            stream.flush()
 
 
 def delete_claude(sid):
-    if not routing.is_identity(sid) or "/" in sid or "\\" in sid or ".." in sid:
-        raise ValueError("Claude 会话编号无效")
+    delete_claude_family([sid])
+
+
+def delete_claude_family(sids):
+    """Validate every member of the family before deleting any of its files."""
     home = Path(os.path.abspath(claude_home()))
     projects = safe_child(home, home / "projects")
-    if projects.is_dir():
-        for project_dir in projects.iterdir():
-            if not project_dir.is_dir():
-                continue
-            safe_child(projects, project_dir)
-            transcript = project_dir / f"{sid}.jsonl"
-            if transcript.exists():
-                safe_child(project_dir, transcript)
-                transcript.unlink(missing_ok=True)
-            session_dir = project_dir / sid
-            if session_dir.is_dir():
-                safe_child(project_dir, session_dir)
-                shutil.rmtree(session_dir)
-    for name in ("file-history", "session-env"):
-        directory = safe_child(home, home / name / sid)
-        if directory.is_dir():
-            shutil.rmtree(directory)
-        elif directory.exists():
-            directory.unlink()
     history = safe_child(home, home / "history.jsonl")
+    targets = []
+    # Phase 1: collect everything only after all IDs and paths validate.
+    for sid in sorted(set(sids)):
+        if not routing.is_identity(sid) or "/" in sid or "\\" in sid or ".." in sid:
+            raise ValueError("Claude 会话编号无效")
+        transcripts = []
+        session_dirs = []
+        if projects.is_dir():
+            for project_dir in projects.iterdir():
+                if not project_dir.is_dir():
+                    continue
+                safe_child(projects, project_dir)
+                transcript = project_dir / f"{sid}.jsonl"
+                if transcript.exists():
+                    safe_child(project_dir, transcript)
+                    transcripts.append(transcript)
+                session_dir = project_dir / sid
+                if session_dir.is_dir():
+                    safe_child(project_dir, session_dir)
+                    session_dirs.append(session_dir)
+        extras = []
+        for name in ("file-history", "session-env"):
+            directory = safe_child(home, home / name / sid)
+            if directory.is_dir() or directory.exists():
+                extras.append(directory)
+        targets.append((transcripts, session_dirs, extras))
+    # Phase 2: no validation can fail here, so remove the whole family together.
+    for transcripts, session_dirs, extras in targets:
+        for transcript in transcripts:
+            transcript.unlink(missing_ok=True)
+        for session_dir in session_dirs:
+            shutil.rmtree(session_dir)
+        for directory in extras:
+            if directory.is_dir():
+                shutil.rmtree(directory)
+            elif directory.exists():
+                directory.unlink()
     if history.is_file():
-        _filter_history(history, sid)
+        _filter_history(history, set(sids))
 
 
 def codex_family(sid):
@@ -297,9 +344,8 @@ def deletion(dispatch_id, session_id, conversation_id="", all_history=False, con
                 if executor == "codex":
                     delete_codex(native)
                 else:
-                    cleanup = {"dsh": delete_dsh, "claude": delete_claude}[executor]
-                    for session in sorted(family):
-                        cleanup(session)
+                    cleanup = {"dsh": delete_dsh_family, "claude": delete_claude_family}[executor]
+                    cleanup(family)
         except Exception:
             with routing.connection(True) as db:
                 db.execute("DELETE FROM deleting_sessions WHERE revision=?", (revision,))
