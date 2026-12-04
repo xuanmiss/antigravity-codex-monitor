@@ -8,6 +8,7 @@ import sqlite3
 import subprocess
 import queue
 import sys
+import tempfile
 import time
 from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
@@ -174,26 +175,56 @@ def delete_dsh(sid):
     dsh_groups.atomic_write(pending / ("removed-" + sid + ".json"), json.dumps({"session": sid}).encode())
 
 
+def _filter_history(path, sid):
+    """Drop the selected session's lines while keeping every other byte-for-byte line."""
+    data = path.read_bytes()
+    kept = []
+    for line in data.splitlines(keepends=True):
+        try:
+            record = json.loads(line)
+        except (UnicodeDecodeError, ValueError):
+            kept.append(line)
+            continue
+        if isinstance(record, dict) and record.get("sessionId") == sid:
+            continue
+        kept.append(line)
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
+    tmp = Path(name)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(b"".join(kept))
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def delete_claude(sid):
     if not routing.is_identity(sid) or "/" in sid or "\\" in sid or ".." in sid:
         raise ValueError("Claude 会话编号无效")
     home = Path(os.path.abspath(claude_home()))
-    projects = home / "projects"
-    if not projects.is_dir():
-        return
-    safe_child(home, projects)
-    for project_dir in projects.iterdir():
-        if not project_dir.is_dir():
-            continue
-        safe_child(projects, project_dir)
-        transcript = project_dir / f"{sid}.jsonl"
-        if transcript.exists():
-            safe_child(project_dir, transcript)
-            transcript.unlink(missing_ok=True)
-        session_dir = project_dir / sid
-        if session_dir.is_dir():
-            safe_child(project_dir, session_dir)
-            shutil.rmtree(session_dir)
+    projects = safe_child(home, home / "projects")
+    if projects.is_dir():
+        for project_dir in projects.iterdir():
+            if not project_dir.is_dir():
+                continue
+            safe_child(projects, project_dir)
+            transcript = project_dir / f"{sid}.jsonl"
+            if transcript.exists():
+                safe_child(project_dir, transcript)
+                transcript.unlink(missing_ok=True)
+            session_dir = project_dir / sid
+            if session_dir.is_dir():
+                safe_child(project_dir, session_dir)
+                shutil.rmtree(session_dir)
+    for name in ("file-history", "session-env"):
+        directory = safe_child(home, home / name / sid)
+        if directory.is_dir():
+            shutil.rmtree(directory)
+        elif directory.exists():
+            directory.unlink()
+    history = safe_child(home, home / "history.jsonl")
+    if history.is_file():
+        _filter_history(history, sid)
 
 
 def codex_family(sid):
@@ -263,7 +294,12 @@ def deletion(dispatch_id, session_id, conversation_id="", all_history=False, con
                     raise ValueError("这段原生会话的删除正在进行，请刷新后重试")
         try:
             if native:
-                {"codex": delete_codex, "dsh": delete_dsh, "claude": delete_claude}[executor](native)
+                if executor == "codex":
+                    delete_codex(native)
+                else:
+                    cleanup = {"dsh": delete_dsh, "claude": delete_claude}[executor]
+                    for session in sorted(family):
+                        cleanup(session)
         except Exception:
             with routing.connection(True) as db:
                 db.execute("DELETE FROM deleting_sessions WHERE revision=?", (revision,))
@@ -280,12 +316,14 @@ def deletion_plan(db, path, dispatch_id, session_id, scope):
     launch_by_id = {r["dispatch_id"]: r for r in launches if isinstance(r, dict) and r.get("dispatch_id")
                     and r.get("direction", "ag_to_codex") == "ag_to_codex"}
     records = {}
+    handoffs = {}
     for row in db.execute("""SELECT id,conversation,executor,status,updated,resume,
             json_extract(trace,'$.session_id') AS native, json_extract(trace,'$.resume_session_id') AS resumed,
             json_extract(trace,'$.handoff_from') AS handoff FROM jobs"""):
         launch = launch_by_id.get(row["id"], {}) if row["executor"] == "codex" else {}
         sid = row["native"] or launch.get("session_id") or row["resumed"] or ("" if row["handoff"] else row["resume"])
         records[row["id"]] = Dispatch(row["executor"], sid or "", row["conversation"], row["status"], row["updated"])
+        handoffs[row["id"]] = row["handoff"]
     for did, r in launch_by_id.items():
         records.setdefault(did, Dispatch("codex", r.get("session_id") or "", "", r.get("status"), r.get("started_at")))
     # Releases predating the job database may only have a native ID in the host's launch receipt.
@@ -305,6 +343,22 @@ def deletion_plan(db, path, dispatch_id, session_id, scope):
     family = {native} if native else set()
     if native and executor == "codex":
         family = codex_family(native)
+    # Claude and DSH start a successor native session after a handoff. Deleting the
+    # newest session must also retire every older session it was handed off from,
+    # but only within the same executor and conversation.
+    links = {}
+    for did, target in handoffs.items():
+        entry = records.get(did)
+        if (not target or not entry or not entry.native or entry.executor != executor
+                or entry.owner != selected.owner):
+            continue
+        links.setdefault(entry.native, set()).add(target)
+    frontier = set(family)
+    while frontier:
+        added = {target for sid in frontier for target in links.get(sid, ())
+                 if target and target not in family}
+        family.update(added)
+        frontier = added
     if native:
         family.update(r[0] for r in db.execute("""SELECT native FROM deleting_sessions WHERE executor=? AND revision=(
             SELECT revision FROM deleting_sessions WHERE executor=? AND native=?)""", (executor, executor, native)))

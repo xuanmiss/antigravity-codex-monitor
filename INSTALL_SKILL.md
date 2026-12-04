@@ -5,7 +5,7 @@ description: Automated deployment, verification, and uninstallation contract for
 
 # Antigravity Codex Monitor — AI Agent 部署契约
 
-本文件面向执行自动安装的 AI Agent（Antigravity / Claude Code / Codex / Cursor 等）。仓库内已预编译单文件前端 `plugin/ui/app.html`，**最终用户安装全程无需 Node.js / npm**，只需 Python 3.10+（含 `mcp` 包）与至少一个可用的本机执行器（Codex CLI 或 DeepSeek Harness）。
+本文件面向执行自动安装的 AI Agent（Antigravity / Claude Code / Codex / Cursor 等）。仓库内已预编译单文件前端 `plugin/ui/app.html`，**最终用户安装全程无需 Node.js / npm**，只需 Python 3.10+（含 `mcp` 包）与至少一个可用的本机执行器（Codex CLI、DeepSeek Harness 或 Claude Code CLI）。
 
 ## Step 1：前置环境诊断
 
@@ -22,10 +22,12 @@ python install.py doctor --json
 重点检查输出字段：
 1. `python`：探测可用的 Python 解释器及 `mcp` 版本，支持 `mcp` 1.x（`FastMCP`）和 2.x（`MCPServer`）。
    - 若为 `null`：引导用户在目标 Python 环境中在仓库目录执行 `python -m pip install -r requirements.txt`（或指定已装好 `mcp` 的解释器路径 `--python "<path>"`），不要强行写入不可用的解释器。
-若 `major_upgrade` 有值，单独向用户说明当前版本、目标版本以及 DSH 是 2.x 新增的可选执行器。只使用 Codex 的用户可以照常升级。首次安装和 2.x 内的小更新不显示这个跨版提醒。
+若 `major_upgrade` 有值，单独向用户说明当前版本、目标版本以及 DSH 与 Claude Code CLI 是 2.x 新增的可选执行器。只使用 Codex 的用户可以照常升级。首次安装和 2.x 内的小更新不显示这个跨版提醒。
 
-2. `codex` 和 `dsh` 分别表示检测到的可执行文件路径。安装并配置要使用的执行器。首次派单会直接使用唯一检测到的执行器，两者都可用时才弹出选择框。
-   自定义安装会按系统安装记录和 npm 全局前缀检测。若便携版仍未找到，可在 Monitor MCP 环境中设置对应的 `ANTIGRAVITY_MONITOR_CODEX_PATH` 或 `ANTIGRAVITY_MONITOR_DSH_PATH`，值为 CLI 文件的绝对路径。
+2. `codex`、`dsh` 和 `claude` 分别表示检测到的可执行文件路径。安装并配置要使用的执行器。首次派单会直接使用唯一检测到的执行器，多个可用时才弹出选择框。
+   自定义安装会按系统安装记录和 npm 全局前缀检测。若便携版仍未找到，可在 Monitor MCP 环境中设置对应的 `ANTIGRAVITY_MONITOR_CODEX_PATH`、`ANTIGRAVITY_MONITOR_DSH_PATH` 或 `ANTIGRAVITY_MONITOR_CLAUDE_PATH`，值为 CLI 文件的绝对路径。
+   - **Claude Code CLI 补充**：插件复用本机 `claude` 登录态；可用 `ANTIGRAVITY_MONITOR_CLAUDE_MODEL` 固定模型、`ANTIGRAVITY_MONITOR_CLAUDE_TIMEOUT_S` 设置单轮 headless 超时。单次派单还可传 `claude_model` 仅覆盖该单。Claude 额外支持 `max` effort；Codex 与 DSH 最高为 `xhigh`。
+   - **Claude headless 权限语义（如实说明）**：只读派单使用 `plan` 模式并禁用 Edit / MultiEdit / Write / NotebookEdit；写派单默认 `full-access`（`bypassPermissions`）。`workspace-write` 对 Claude 仅使用 `acceptEdits` 加工具白名单，**不提供 OS 级目录隔离**，无法阻止访问工作区外路径；需要严格隔离时使用独立系统账户或容器。
    - **Windows 找不到 `codex` 时提醒**：若 `doctor` 未检测到可用 Codex（例如只安装了桌面端），引导安装独立 Codex CLI（`powershell -ExecutionPolicy ByPass -c "irm https://chatgpt.com/codex/install.ps1 | iex"` 或 `npm install -g @openai/codex`）；插件复用本机 Codex 登录态，可用 `codex login status` 检查，未登录时引导运行 `codex login`。
 3. `standalone_skill_conflict`：若为 `true`，说明用户本机已存在独立的 `~/.gemini/config/skills/codex-worker`。安装器不会覆盖它；告知用户如有需要可自行移除旧的独立目录以统一使用插件内嵌版本。
 
@@ -62,6 +64,7 @@ python install.py verify --json
 
 - Antigravity 会自动发现 `~/.gemini/config/plugins/antigravity-codex-monitor/`（如果当前运行会话尚未加载新 MCP 工具，引导用户刷新 MCP Servers 或重开一个新对话）。
 - 若检测到本机已安装 `dsh`，在交付时顺带提示用户：若本机 `dsh headless` 已可直接运行则无需额外配置；若只在 DSH 桌面端保存过 API Key，可征得用户同意后在 `~/.gemini/config/plugins/antigravity-codex-monitor/mcp_config.json` 的 `mcpServers.monitor.env` 中添加 `"ANTIGRAVITY_MONITOR_DSH_STORED_AUTH": "1"`（保留其余字段）并重载 Monitor MCP，密钥仍由 DSH 自行读取。
+- 若检测到本机已安装 `claude`，提示用户插件复用本机 Claude Code 登录态；只读派单走 `plan` 并禁用写入工具，写派单默认 `full-access`，`workspace-write` 对 Claude **不提供 OS 级目录隔离**。需要固定模型或超时可在 `mcpServers.monitor.env` 设置 `ANTIGRAVITY_MONITOR_CLAUDE_MODEL` / `ANTIGRAVITY_MONITOR_CLAUDE_TIMEOUT_S`。
 - 在回复中可附上插件管理链接 `[antigravity-codex-monitor](customization://antigravity-codex-monitor)`。启用插件后默认主动派单规则即生效。需要自定义分工时，可复制 `examples/codex-delegation-rule.md` 到 `~/.gemini/config/rules/` 后编辑。
 
 ## 卸载
@@ -70,4 +73,4 @@ python install.py verify --json
 python install.py uninstall --json
 ```
 
-卸载会移除插件文件和 Monitor 在 DSH 桌面配置中登记的分组。配置在插件目录内的执行器数据会保留。
+卸载会移除插件文件和 Monitor 在 DSH 桌面配置中登记的分组。配置在插件目录内的执行器数据（`CODEX_HOME`、`DSH_HOME`、`CLAUDE_CONFIG_DIR`）会保留。

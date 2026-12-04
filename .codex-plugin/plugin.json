@@ -1,7 +1,7 @@
 {
   "name": "antigravity-codex-monitor",
   "version": "2.3.4",
-  "description": "Dispatch local tasks to Codex or DeepSeek Harness and monitor their commands, diffs, and usage inside Antigravity.",
+  "description": "Dispatch local tasks to Codex, DeepSeek Harness (DSH), or Claude Code CLI and monitor their commands, diffs, and usage inside Antigravity.",
   "license": "MIT",
   "author": "Lyl101010",
   "repository": "https://github.com/Lyl101010/antigravity-codex-monitor",
@@ -13,17 +13,19 @@
     "mcp-app",
     "codex-cli",
     "monitoring",
-    "deepseek"
+    "deepseek",
+    "claude",
+    "claude-code"
   ],
   "skills": "./plugin/skills",
   "interface": {
     "displayName": "Antigravity Codex Monitor",
     "developerName": "Lyl101010",
     "category": "Development & Workflow",
-    "shortDescription": "Dispatch to Codex or DSH and follow each task live.",
-    "longDescription": "Dispatch local tasks to Codex or DeepSeek Harness and monitor their commands, diffs, and usage inside Antigravity.",
+    "shortDescription": "Dispatch to Codex, DSH, or Claude Code and follow each task live.",
+    "longDescription": "Dispatch local tasks to Codex, DeepSeek Harness, or Claude Code CLI and monitor their commands, diffs, and usage inside Antigravity.",
     "capabilities": [
-      "Per-conversation Codex and DeepSeek Harness routing",
+      "Per-conversation Codex, DeepSeek Harness, and Claude Code routing",
       "Live commands, highlighted file reads and diffs",
       "Per-turn model, effort, token and cache reporting",
       "Optional next-task Codex Fast preset"

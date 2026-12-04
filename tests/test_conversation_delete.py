@@ -28,11 +28,11 @@ class ConversationDeletionTests(unittest.TestCase):
         history.start()
         self.addCleanup(history.stop)
 
-    def job(self, did, native, status="completed", *, executor="dsh", resume="", handoff=""):
+    def job(self, did, native, status="completed", *, executor="dsh", resume="", handoff="", owner="owner"):
         with routing.connection(True) as db:
             db.execute("""INSERT INTO jobs(id,conversation,prompt,cwd,mode,effort,resume,executor,status,
-                          created,started,updated,trace) VALUES(?,'owner','same title','','read-only','low',?,?,?,
-                          1,1,1,?)""", (did, resume, executor, status, json.dumps({"session_id":native, "handoff_from":handoff})))
+                          created,started,updated,trace) VALUES(?,?,'same title','','read-only','low',?,?,?,
+                          1,1,1,?)""", (did, owner, resume, executor, status, json.dumps({"session_id":native, "handoff_from":handoff})))
             db.execute("INSERT INTO job_events VALUES(?,1,'{}')", (did,))
 
     def call(self, did, token="", scope="owner"):
@@ -141,3 +141,94 @@ class ConversationDeletionTests(unittest.TestCase):
             self.assertTrue(deletion.result(**args, confirmation=plan["confirmation"])["deleted"])
             delete.assert_called_once_with("parent")
         self.assertEqual(dispatch_log.read(path), [keep])
+
+    def test_delete_claude_cleans_projects_file_history_session_env_and_history(self):
+        home = self.root / "claude-home"
+        sid = "claude-session-one"
+        project = home / "projects" / "project"
+        project.mkdir(parents=True)
+        (project / f"{sid}.jsonl").write_text("{}\n")
+        session_dir = project / sid
+        session_dir.mkdir()
+        (session_dir / "state.json").write_text("{}")
+        (project / "keep.jsonl").write_text("{}\n")
+        (project / "keep-dir").mkdir()
+        file_history = home / "file-history" / sid
+        file_history.mkdir(parents=True)
+        (file_history / "snapshot").write_text("old")
+        session_env = home / "session-env" / sid
+        session_env.mkdir(parents=True)
+        (session_env / "env.json").write_text("{}")
+        kept = [json.dumps({"sessionId": "other", "display": "keep"}), "not json"]
+        history = home / "history.jsonl"
+        history.write_bytes((
+            json.dumps({"sessionId": sid, "display": "drop"}) + "\n"
+            + kept[0] + "\n" + kept[1] + "\r\n"
+            + json.dumps({"sessionId": sid, "display": "drop-crlf"}) + "\n").encode())
+        with patch.dict(os.environ, CLAUDE_CONFIG_DIR=str(home)):
+            deletion.delete_claude(sid)
+        self.assertFalse((project / f"{sid}.jsonl").exists())
+        self.assertFalse(session_dir.exists())
+        self.assertFalse(file_history.exists())
+        self.assertFalse(session_env.exists())
+        self.assertEqual(history.read_bytes(), (kept[0] + "\n" + kept[1] + "\r\n").encode())
+        self.assertTrue((project / "keep.jsonl").exists())
+        self.assertTrue((project / "keep-dir").is_dir())
+
+    def test_delete_claude_rejects_symlink_escape(self):
+        home = self.root / "claude-home"
+        sid = "claude-session-two"
+        home.mkdir()
+        outside = self.root / "outside"
+        outside.mkdir()
+        marker = outside / "keep"
+        marker.write_text("keep")
+        (home / "file-history").symlink_to(outside, target_is_directory=True)
+        with patch.dict(os.environ, CLAUDE_CONFIG_DIR=str(home)):
+            with self.assertRaises(ValueError):
+                deletion.delete_claude(sid)
+        self.assertTrue(marker.exists())
+
+    def test_handoff_chain_deletes_prior_dsh_sessions_and_jobs(self):
+        natives = ("session-old", "session-mid", "session-new")
+        for native in natives:
+            folder = self.root / "dsh/sessions/project" / native
+            folder.mkdir(parents=True)
+            (folder / "session.v4.jsonl.zstd").write_bytes(b"test")
+            cache = self.root / "dsh/storages/session_projcache/sessions" / (native + ".json")
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            cache.write_text("test")
+        self.job("round-old", "session-old")
+        self.job("round-mid", "session-mid", resume="session-old", handoff="session-old")
+        self.job("round-new", "session-new", resume="session-mid", handoff="session-mid")
+        self.job("neighbor", "session-neighbor", owner="elsewhere")
+        self.job("other-executor", "session-claude", executor="claude", handoff="session-new")
+        token = self.call("round-new")["confirmation"]
+        self.assertTrue(self.call("round-new", token)["deleted"])
+        for native in natives:
+            self.assertFalse((self.root / "dsh/sessions/project" / native).exists())
+            self.assertFalse((self.root / "dsh/storages/session_projcache/sessions" / (native + ".json")).exists())
+        with routing.connection() as db:
+            self.assertEqual({row[0] for row in db.execute("SELECT id FROM jobs")}, {"neighbor", "other-executor"})
+
+    def test_handoff_chain_deletes_prior_claude_sessions_and_jobs(self):
+        home = self.root / "claude-home"
+        natives = ("claude-old", "claude-mid", "claude-new")
+        project = home / "projects" / "project"
+        project.mkdir(parents=True)
+        for native in natives:
+            (project / f"{native}.jsonl").write_text("{}\n")
+            (project / native).mkdir()
+        self.job("claude-old", "claude-old", executor="claude")
+        self.job("claude-mid", "claude-mid", executor="claude", resume="claude-old", handoff="claude-old")
+        self.job("claude-new", "claude-new", executor="claude", resume="claude-mid", handoff="claude-mid")
+        self.job("neighbor", "claude-neighbor", executor="claude", owner="elsewhere")
+        self.job("other-executor", "session-other", executor="dsh", handoff="claude-new")
+        with patch.dict(os.environ, CLAUDE_CONFIG_DIR=str(home)):
+            token = self.call("claude-new")["confirmation"]
+            self.assertTrue(self.call("claude-new", token)["deleted"])
+        for native in natives:
+            self.assertFalse((project / f"{native}.jsonl").exists())
+            self.assertFalse((project / native).exists())
+        with routing.connection() as db:
+            self.assertEqual({row[0] for row in db.execute("SELECT id FROM jobs")}, {"neighbor", "other-executor"})

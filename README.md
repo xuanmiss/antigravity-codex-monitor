@@ -12,7 +12,7 @@
 [![Antigravity Codex Monitor trust badge](https://img.shields.io/endpoint?url=https%3A%2F%2Fhol.org%2Fapi%2Fregistry%2Fbadges%2Fplugin%3Fslug%3Dlyl101010%252Fantigravity-codex-monitor%26metric%3Dtrust%26style%3Dflat)](https://hol.org/registry/plugins/lyl101010%2Fantigravity-codex-monitor)
 
 > **别再盲猜后台 CLI 在干嘛了。**  
-> 在 **Google Antigravity** 右侧栏里，把编码、重构、跑测试的活直接派给本机 **Codex CLI** 或 **DeepSeek Harness（DSH）**，像看直播一样盯着它敲命令、改 Diff、跑进度条和算 Token。
+> 在 **Google Antigravity** 右侧栏里，把编码、重构、跑测试的活直接派给本机 **Codex CLI**、**DeepSeek Harness（DSH）** 或 **Claude Code CLI**，像看直播一样盯着它敲命令、改 Diff、跑进度条和算 Token。
 
 任务状态从本机只读获取（0.8 秒同步），**面板刷新不额外消耗模型额度**；走原生 MCP App 规范，**不改 `.asar`、不搞 CDP 注入**，Antigravity 客户端怎么升级都照样稳。
 
@@ -42,40 +42,41 @@
 
 ## 2.x 都有哪些好用功能
 
-- **Codex & DSH 双执行器，想用谁就切谁**  
-  电脑只装了 Codex 或只装了 DSH？新对话首单**不弹窗，直接开跑**。两个都装了？首单挑一次，同一对话后面自动记住，随时在顶部一键切换下一单用谁。两种执行器默认以完全访问运行写任务，可访问工作区以外的文件。只读派单使用只读权限。
-- **会自己算节奏的双色进度条**  
-  Codex 橙金火花、DSH 蓝色扫光，结合任务描述、同类历史耗时和实时工作量估算节奏。开着「自动跟随」，命令列表滚再长，进度条都会稳稳吸顶；任务跑完拉满提亮，再放出总结。
+- **Codex、DSH 与 Claude Code 三执行器，想用谁就切谁**  
+  电脑只装了其中一个？新对话首单**不弹窗，直接开跑**。装了多个？首单挑一次，同一对话后面自动记住，随时在顶部一键切换下一单用谁。三种执行器默认以完全访问运行写任务，可访问工作区以外的文件。只读派单使用只读权限。
+- **会自己算节奏的执行器配色进度条**  
+  Codex 橙金火花、DSH 蓝色扫光、Claude 使用自己的强调色，结合任务描述、同类历史耗时和实时工作量估算节奏。开着「自动跟随」，命令列表滚再长，进度条都会稳稳吸顶；任务跑完拉满提亮，再放出总结。
 - **命令、代码、红绿 Diff 与用量一目了然**  
   随时展开正在跑的命令、PowerShell、代码/Markdown 读取与文件 Diff（自带语法高亮与红绿增删标记），还能核对派单方与执行方的真实模型、思考强度，以及输入/输出 Token 和缓存命中。日志较长时，面板会标出尚未显示的派单内容或答复。点击「查看完整」即可读到末尾。
 - **Codex 双模式选模：默认稳走配置，按需解锁自选（v2.2）**  
-  默认「**跟随配置**」：走 `ANTIGRAVITY_MONITOR_CODEX_MODEL` 或本机 CLI 默认模型，并由服务端拦住 AI 擅自换模型。在宽栏顶栏「**Codex 模型**」（窄侧栏在 Fast 开关右侧）切到「**允许按单指定**」后，可直接从本机 Codex 实时模型列表选一个跨对话持续生效的默认模型，也支持用户在对话或自定义规则里传 `codex_model` 临时覆盖当单（优先级：`单次参数 > 面板默认模型 > 环境变量 > CLI 默认`）。切换 DSH 保留选择，切回「跟随配置」暂停生效；**两种模式下，Antigravity 始终按任务智能分配 `effort`**。
-- **在任务卡里回答 Codex 或 DSH 的问题**
+  默认「**跟随配置**」：走 `ANTIGRAVITY_MONITOR_CODEX_MODEL` 或本机 CLI 默认模型，并由服务端拦住 AI 擅自换模型。在宽栏顶栏「**Codex 模型**」（窄侧栏在 Fast 开关右侧）切到「**允许按单指定**」后，可直接从本机 Codex 实时模型列表选一个跨对话持续生效的默认模型，也支持用户在对话或自定义规则里传 `codex_model` 临时覆盖当单（优先级：`单次参数 > 面板默认模型 > 环境变量 > CLI 默认`）。切换 DSH 或 Claude 保留选择，切回「跟随配置」暂停生效；**两种模式下，Antigravity 始终按任务智能分配 `effort`**。Claude 默认读取 `ANTIGRAVITY_MONITOR_CLAUDE_MODEL`，也可在单次派单传 `claude_model` 仅覆盖该单。
+- **在任务卡里回答 Codex、DSH 或 Claude 的问题**
   执行中可以先写草稿。出现「等你回复」时，点击顶部提醒跳到对应问题，点选选项或填写自己的答案。提交后，「我的回复」按题保留实际发出的内容，执行器确认后会显示「已送达」。重新打开面板也能回看。任务结束后，点「回复并继续」可以在原执行器会话和工作目录开始下一轮。
 - **随插件启用的默认主动派单规则**
-  安装启用插件后，新对话会自动加载内置协作规则：Antigravity 默认专注架构规划、独立验收与总结汇报，遇到功能实现、重构、写脚本、补单测、批处理与可视化等工作会**默认主动派单**给当前执行器（Codex 或 DSH），无需每次手动提醒；1–3 行微小改动与快速只读查询由 Antigravity 直接完成，用户说「你直接改」「先讲方案」或「暂停」时严格遵从。如需深度自定义分工，可复制 `examples/codex-delegation-rule.md` 到全局规则目录覆盖或补充。
+  安装启用插件后，新对话会自动加载内置协作规则：Antigravity 默认专注架构规划、独立验收与总结汇报，遇到功能实现、重构、写脚本、补单测、批处理与可视化等工作会**默认主动派单**给当前执行器（Codex、DSH 或 Claude），无需每次手动提醒；1–3 行微小改动与快速只读查询由 Antigravity 直接完成，用户说「你直接改」「先讲方案」或「暂停」时严格遵从。如需深度自定义分工，可复制 `examples/codex-delegation-rule.md` 到全局规则目录覆盖或补充。
 - **派单后自动跟进**
   在支持 `schedule` 且启用插件跟进钩子的 Antigravity 对话中，点选执行器后，定时器会自动把这一单的状态送回原对话。任务结束后，Antigravity 读取本对话的结果文件，核对交付并汇报。自动跟进无需单独授权查进度，每单最多跟进 20 次。定时唤醒按宿主的常规用量计。关闭跟进钩子时仍可在面板查看进度。
 
 - **Codex 专属 Fast 速度开关**  
-  首次派单弹窗里，Fast 关闭时本单使用标准速度，打开后本单使用 Fast。后续可以在顶栏给下一笔 Codex 任务设「Fast」「标准」或「随配置」（带粒子动效）。切去 DSH 后会保留 Codex 预设。手动选择用于下一笔 Codex 派单，用完回到「随配置」，沿用项目里的速度设置。
+  首次派单弹窗里，Fast 关闭时本单使用标准速度，打开后本单使用 Fast。后续可以在顶栏给下一笔 Codex 任务设「Fast」「标准」或「随配置」（带粒子动效）。切去 DSH 或 Claude 后会保留 Codex 预设。手动选择用于下一笔 Codex 派单，用完回到「随配置」，沿用项目里的速度设置。
 - **先只读看方案、再无缝接着改，Git 安全副本自动护航**  
-  同一个 Git 项目里，可以先让 Codex / DSH 只读查代码，拍板后直接无缝转入独立工作副本开写。第一次建副本会自动带走你**本地未提交的修改/删除/新文件**以及**已初始化的 Git 子模块**（还没首次 commit 的仓库需 Git 2.42+）。本机 Git 异常或子模块未就绪时会在启动前安全拦停，修好后用原派单编号就能重试；普通文件夹、只读任务不依赖 Git，未选项目时两种执行器共用一个临时目录。
+  同一个 Git 项目里，可以先让 Codex / DSH / Claude 只读查代码，拍板后直接无缝转入独立工作副本开写。第一次建副本会自动带走你**本地未提交的修改/删除/新文件**以及**已初始化的 Git 子模块**（还没首次 commit 的仓库需 Git 2.42+）。本机 Git 异常或子模块未就绪时会在启动前安全拦停，修好后用原派单编号就能重试；普通文件夹、只读任务不依赖 Git，未选项目时三种执行器共用一个临时目录。
 - **按对话隔离、不误触、随时「中止本单」或「删除对话」**  
-  默认只看当前对话的任务，切到「全部历史」就能跨项目搜、看终端里单独跑的 Codex（窄栏也能搜）。确认弹窗一次只启动眼前这一单，支持随时撤销待派单；要叫停某一笔运行中的 Codex 或 DSH 任务，点任务行末的 `⋮` →「立即终止本单」，已结束的派单对话可在行尾 `⋮` 里一键永久删除（确认前清晰列出影响范围）。
+  默认只看当前对话的任务，切到「全部历史」就能跨项目搜、看终端里单独跑的 Codex（窄栏也能搜）。确认弹窗一次只启动眼前这一单，支持随时撤销待派单；要叫停某一笔运行中的 Codex、DSH 或 Claude 任务，点任务行末的 `⋮` →「立即终止本单」，已结束的派单对话可在行尾 `⋮` 里一键永久删除（确认前清晰列出影响范围）。
 - **面板内一键检查更新，告别手动下 zip**  
   打开面板自动检查 GitHub 最新正式版（一直开着每 6 小时再查一次），只有你主动点了「更新到 v…」才会下载安装；正在跑任务会乖乖等你跑完，断网照常看本机历史。
 
 ### 按任务难度自动匹配思考强度
 
-内置的 `codex-worker` 调度策略会按任务轻重自动分配思考档位，不用每次手动改全局配置（用户手动指定时优先听你的）：
+内置的 `codex-worker` 调度策略会按任务轻重自动分配思考档位，不用每次手动改全局配置（用户手动指定时优先听你的）。`max` 档仅 Claude Code 支持，Codex 与 DSH 最高使用 `xhigh`：
 
 | 思考档位 | 适合做什么 | 体验效果 |
 | :--- | :--- | :--- |
 | `low` | 批量重命名、格式化、固定样板 | 最快，最省额度 |
 | `medium`（默认） | 日常脚本、补单测、单模块修 Bug | 速度与一次通过率平衡 |
 | `high` | 多文件重构、疑难排错、训练/评测流水线 | 少走弯路、少返工 |
-| `xhigh` | 核心算法、安全鉴权、复杂并发 | 最高推理深度 |
+| `xhigh` | 核心算法、安全鉴权、复杂并发 | 最高推理深度（Codex / DSH） |
+| `max`（仅 Claude） | 极高风险的核心算法、跨模块安全审计 | Claude Code 的最高推理强度 |
 
 ---
 
@@ -84,7 +85,7 @@
 ### 装之前确认 3 件事
 1. **Google Antigravity 2.x** 桌面端
 2. **Python 3.10+**（前端已预编译为单文件，**不需要装 Node.js**）
-3. **至少装好一个执行器**：官方 **Codex CLI**（已登录）或 **DeepSeek Harness**（已配置好可运行 `dsh headless`）
+3. **至少装好一个执行器**：官方 **Codex CLI**（已登录）、**DeepSeek Harness**（已配置好可运行 `dsh headless`）或 **Claude Code CLI**（已登录）
 
 > 💡 **Codex 桌面端 & 登录常见疑问**：
 > - **Windows 用户**：先跑 `python install.py doctor`；如果只装了 Codex 桌面端没扫到 CLI，再装一份独立 Codex CLI（二选一）：  
@@ -119,6 +120,16 @@
 
 </details>
 
+<details>
+<summary><strong>🔑 使用 Claude Code CLI？点这里看登录、路径与权限语义</strong></summary>
+
+- **登录与探测**：插件复用本机 Claude Code CLI 的登录态（`claude` 命令可直接运行即可），不额外保存密钥。便携版或非默认路径可通过 `ANTIGRAVITY_MONITOR_CLAUDE_PATH` 指定可执行文件绝对路径。
+- **模型与超时**：默认模型由本机 Claude Code 配置决定，可用 `ANTIGRAVITY_MONITOR_CLAUDE_MODEL` 固定；单次派单也可传 `claude_model` 仅覆盖该单。`ANTIGRAVITY_MONITOR_CLAUDE_TIMEOUT_S` 控制单轮 headless 执行的超时秒数。
+- **headless 权限语义（如实说明）**：只读派单使用 `plan` 权限模式并禁用 Edit / MultiEdit / Write / NotebookEdit 等写入工具；写派单默认以 `full-access` 运行（`bypassPermissions`）。将 `ANTIGRAVITY_MONITOR_WRITE_SANDBOX` 设为 `workspace-write` 时，Claude 使用 `acceptEdits` 加允许工具列表，**这不等于 Codex 的 OS 级目录隔离**，不能阻止 Claude 访问工作区以外的路径。需要严格隔离时请使用独立的系统账户、容器或只读/写权限由外层控制。
+- **推理档位**：Claude 额外支持 `max` effort；Codex 与 DSH 最高使用 `xhigh`。
+
+</details>
+
 ### 方式一：让 Antigravity 帮你一键装（推荐）
 
 把下面这段话直接发给 Antigravity，它会自动完成克隆、环境体检、安装和真实握手验收：
@@ -136,7 +147,7 @@ cd antigravity-codex-monitor
 # 1. 安装 Python 依赖（MCP SDK 及解析所需库）
 python -m pip install -r requirements.txt
 
-# 2. 体检一下 Python 和本机执行器（Codex / DSH）
+# 2. 体检一下 Python 和本机执行器（Codex / DSH / Claude）
 python install.py doctor
 
 # 3. 安装插件到 ~/.gemini/config/plugins/antigravity-codex-monitor
@@ -173,7 +184,7 @@ python install.py verify
 
 ### 从 `v1.x` 或 `v2.0.0–v2.1.0` 首次升级（最后一次手动升）
 
-- **1.x 老用户放心升**：2.x 新增了可选的 **DeepSeek Harness（DSH）**，**继续只用 Codex 完全不影响**；装完首次打开面板会弹出一次说明，点「知道了」关闭即可。
+- **1.x 老用户放心升**：2.x 新增了可选的 **DeepSeek Harness（DSH）** 与 **Claude Code CLI**，**继续只用 Codex 完全不影响**；装完首次打开面板会弹出一次说明，点「知道了」关闭即可。
 - **数据全保留，不用删旧版**：派单历史、对话记住的执行器、原 Python 环境、MCP 环境变量和工作区命名全部自动继承。升上来之后，以后新版本就能直接在面板里点按更新了！
 - **懒人升级（发给 Antigravity）**：
   > 请帮我把 `antigravity-codex-monitor` 更新到最新版本（下载最新 Release 或在本地仓库 `git pull`），在目录里依次执行 `python -m pip install -r requirements.txt`、`python install.py install --force` 和 `python install.py verify`，完成后告诉我结果。
@@ -190,7 +201,7 @@ python install.py verify
 ## 进阶玩法与常用配置
 
 ### 可选：深度自定义全局派单规则
-插件内置规则已默认引导 Antigravity 将编码实现、重构、脚本、补单测、批处理与方案评审主动派给 Codex / DSH。如果你想按个人或团队习惯进一步细化分工模板，可以把 [`examples/codex-delegation-rule.md`](./examples/codex-delegation-rule.md) 复制到 `~/.gemini/config/rules/` 后自行调整。
+插件内置规则已默认引导 Antigravity 将编码实现、重构、脚本、补单测、批处理与方案评审主动派给 Codex / DSH / Claude。如果你想按个人或团队习惯进一步细化分工模板，可以把 [`examples/codex-delegation-rule.md`](./examples/codex-delegation-rule.md) 复制到 `~/.gemini/config/rules/` 后自行调整。
 
 <details>
 <summary><strong>🛠️ 环境变量、便携版 CLI 路径与手动中止/归档命令（点击展开）</strong></summary>
@@ -201,10 +212,13 @@ python install.py verify
 | :--- | :--- | :--- |
 | `ANTIGRAVITY_MONITOR_CODEX_PATH` | 手动指定便携版 Codex CLI 的绝对路径 | 自动扫描 PATH 与常见安装目录 |
 | `ANTIGRAVITY_MONITOR_DSH_PATH` | 手动指定便携版 DSH CLI 的绝对路径 | 自动扫描 PATH 与常见安装目录 |
+| `ANTIGRAVITY_MONITOR_CLAUDE_PATH` | 手动指定便携版 Claude Code CLI 的绝对路径 | 自动扫描 PATH 与常见安装目录 |
 | `ANTIGRAVITY_MONITOR_CODEX_MODEL_POLICY` | 覆盖面板策略：`inherit_only` 或 `allow_override` | 默认跟随配置，面板可切换 |
 | `ANTIGRAVITY_MONITOR_CODEX_MODEL` | 仅为监控派单固定某个 Codex 模型 | 跟随本机 Codex CLI 默认配置 |
+| `ANTIGRAVITY_MONITOR_CLAUDE_MODEL` | 仅为监控派单固定某个 Claude 模型（单次可用 `claude_model` 覆盖当单） | 跟随本机 Claude Code CLI 默认配置 |
+| `ANTIGRAVITY_MONITOR_CLAUDE_TIMEOUT_S` | 单轮 Claude headless 执行的超时秒数 | 使用内置默认值 |
 | `ANTIGRAVITY_MONITOR_DSH_STORED_AUTH=1` | 允许复用 DSH Desktop 已保存的登录凭据 | 默认关闭，按需开启 |
-| `ANTIGRAVITY_MONITOR_WRITE_SANDBOX` | Codex 和 DSH 写任务默认完全访问。设为 `workspace-write` 可限制在工作区内，已有设置在升级时保留 | `full-access`（只读派单使用 `read-only`） |
+| `ANTIGRAVITY_MONITOR_WRITE_SANDBOX` | Codex 与 DSH 写任务默认完全访问；设为 `workspace-write` 可限制在工作区内。Claude 在 `workspace-write` 下仅使用 `acceptEdits` 工具白名单，**不提供 OS 目录隔离**，不能阻止访问工作区外路径。已有设置在升级时保留 | `full-access`（只读派单使用 `read-only`） |
 
 **命令行手动中止 / 归档旧记录**（在插件安装目录执行）：
 - 中止运行中的 Codex 派单：`python dispatch_log.py --cancel <派单编号>`（也可直接在面板执行明细里点「中止本单」）
@@ -216,13 +230,13 @@ python install.py verify
 ```bash
 python install.py uninstall
 ```
-默认卸载会移除插件安装目录。若将 `CODEX_HOME` 或 `DSH_HOME` 放在插件目录内，升级和卸载都会保留数据所在的子目录与 MCP 配置，列出保留路径；以后可在原位置重新安装。
+默认卸载会移除插件安装目录。若将 `CODEX_HOME`、`DSH_HOME` 或 `CLAUDE_CONFIG_DIR` 放在插件目录内，升级和卸载都会保留数据所在的子目录与 MCP 配置，列出保留路径；以后可在原位置重新安装。
 
 ---
 
 ## 背后是怎么跑的？
 
-![Antigravity 主对话通过本机 Monitor MCP 派单给 Codex 或 DeepSeek，监控面板每 0.8 秒同步进度。](assets/architecture-light.svg)
+![Antigravity 主对话通过本机 Monitor MCP 派单给 Codex、DeepSeek 或 Claude，监控面板每 0.8 秒同步进度。](assets/architecture-light.svg)
 
 - **Monitor 仅在本机保存监控记录**：派单记录、执行器选择、命令输出与用量统计全部存在本地；启用可选本地网页预览时仅绑定 `127.0.0.1`。执行器按自身设置与模型服务通信。
 
@@ -247,7 +261,7 @@ antigravity-codex-monitor/
 │   ├── dispatch_worker.py           # 跨平台派单调度器
 │   ├── dispatch_workspace.py        # Git 工作副本、子模块与临时目录管理
 │   ├── dispatch_log.py              # 派单状态维护、中止与归档工具
-│   ├── executables.py               # 跨平台 Codex / DSH 路径自动探测
+│   ├── executables.py               # 跨平台 Codex / DSH / Claude 路径自动探测
 │   ├── model_catalog.py             # 本机 Codex 实时模型目录拉取与缓存
 │   ├── conversation_delete.py       # 已结束派单对话清理模块
 │   ├── updates.py                   # 面板内检查更新与校验安装模块

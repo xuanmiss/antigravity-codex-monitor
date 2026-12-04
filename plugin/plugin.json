@@ -2,16 +2,16 @@
   "name": "antigravity-codex-monitor",
   "displayName": "antigravity-codex-monitor",
   "version": "2.3.4",
-  "description": "Choose Codex or DeepSeek Harness per conversation and watch tasks, commands and results in the Antigravity side pane.",
+  "description": "Choose Codex, DeepSeek Harness (DSH), or Claude Code CLI per conversation and watch tasks, commands, and results in the Antigravity side pane.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "Open the Codex Monitor side pane",
-    "Choose Codex or DSH for a scoped task and watch it live",
-    "Review the latest Codex execution diff and test results"
+    "Choose Codex, DSH, or Claude Code for a scoped task and watch it live",
+    "Review the latest executor diff and test results"
   ],
   "license": "MIT",
   "author": "Lyl101010",
   "homepage": "https://github.com/Lyl101010/antigravity-codex-monitor",
   "repository": "https://github.com/Lyl101010/antigravity-codex-monitor",
-  "keywords": ["antigravity", "codex", "deepseek", "mcp", "mcp-app", "codex-cli", "monitoring"]
+  "keywords": ["antigravity", "codex", "deepseek", "claude", "claude-code", "mcp", "mcp-app", "codex-cli", "monitoring"]
 }

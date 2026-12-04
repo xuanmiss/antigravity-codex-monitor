@@ -2,14 +2,14 @@
 trigger: always_on
 ---
 
-# Antigravity 默认主动派单规则模板（Codex / DSH）
+# Antigravity 默认主动派单规则模板（Codex / DSH / Claude）
 
-这是一份可直接使用的全局规则模板。复制到 `~/.gemini/config/rules/` 后，Antigravity 会在新对话中默认把实现类与机械性工作主动派给当前执行器（Codex 或 DSH），并由 Antigravity 负责规划、验收与最终汇报。你也可以按团队分工微调其中的边界。
+这是一份可直接使用的全局规则模板。复制到 `~/.gemini/config/rules/` 后，Antigravity 会在新对话中默认把实现类与机械性工作主动派给当前执行器（Codex、DSH 或 Claude Code CLI），并由 Antigravity 负责规划、验收与最终汇报。你也可以按团队分工微调其中的边界。
 
 ## 1. 角色分工：默认主动派单，不抢做实现杂活
 
 - **Antigravity 的职责**：负责架构规划、任务拆解、风险把关、独立验收（审查 diff、复跑关键测试、检查导出产物）与面向用户的总结文档撰写。
-- **默认主动委派（无需等用户反复提醒“派单”或“交给 Codex/DSH”）**：遇到以下任务时，主动加载 `codex-worker` 并通过 `open_codex_monitor` 派给当前执行器：
+- **默认主动委派（无需等用户反复提醒“派单”或“交给 Codex/DSH/Claude”）**：遇到以下任务时，主动加载 `codex-worker` 并通过 `open_codex_monitor` 派给当前执行器：
   - **方案评审（只读共创）**：涉及大方向技术路线、多模块架构设计、关键重构或疑难排错方向时，先以 `mode="read-only"` 派单获取补充视角与风险点，再由 Antigravity 综合定稿。
   - **代码实现与重构**：功能代码编写、多文件或中大型重构、样板代码生成、格式与风格统一。
   - **脚本与工具开发**：数据清洗/转换脚本、自动化构建与批处理脚本、本地辅助工具编写与修复。
@@ -24,16 +24,17 @@ trigger: always_on
 ## 2. 派单、续跑与交互纪律
 
 - 每次派单写清具体目标、允许修改的文件范围或项目根目录、以及可观测的验收命令。查看代码与方案评审用 `mode="read-only"`，修改文件用项目配置的 `mode="write"`。
-- 通过 `open_codex_monitor` 传入当前对话 ID（`conversation_id`）和唯一 `dispatch_id`。新对话首次派单时，若只检测到单个执行器则自动启动；Codex 与 DSH 均可用时等待用户在面板选择。
+- 通过 `open_codex_monitor` 传入当前对话 ID（`conversation_id`）和唯一 `dispatch_id`。新对话首次派单时，若只检测到单个执行器则自动启动；Codex、DSH 与 Claude 多个可用时等待用户在面板选择。
 - 重试同一笔未送达投递时复用原 `dispatch_id`；用户要求再执行一轮（或切换执行器重做）时生成新的 `dispatch_id`。更换后续执行器调用 `set_monitor_executor`。
-- 回复最近一笔已结束派单时，使用 `continue_monitor_dispatch` 传入 `parent_dispatch_id`、当前对话 ID、新的子单 ID 与回复内容（沿用原执行器、原原生会话和原工作目录）。回执中的 `native_session_id` 与 `resume_session_id` 标识确认后的原生会话（含 DSH 迁移后的新 ID）。
+- 回复最近一笔已结束派单时，使用 `continue_monitor_dispatch` 传入 `parent_dispatch_id`、当前对话 ID、新的子单 ID 与回复内容（沿用原执行器、原原生会话和原工作目录）。回执中的 `native_session_id` 与 `resume_session_id` 标识确认后的原生会话（含 DSH / Claude 迁移后的新 ID）。
 - 执行器中途提出需要用户确认的问题或选项时，决策权始终归用户本人；面板或官方 Hook 提醒后，由用户在面板直接回复或按用户明确答复通过 `reply_to_monitor_question` 提交。若用户已在面板提交回复，按 Hook 通知中的子单编号和回执文件继续跟进，不重复提交。
 
 ## 3. 模型策略与推理强度（`effort`）
 
-- Codex 与 DSH 每轮均按任务难度设置 `effort`（用户显式指定优先）：`low` 用于纯机械改名/格式化，`medium` 用于常规脚本/单测/单模块修复，`high` 用于多文件改动与复杂排错，`xhigh` 用于核心算法或高危并发逻辑。
-- Codex 默认跟随 Monitor 环境变量或本机 CLI 配置，DSH 使用自身的模型设置。日常派单与续跑省略 `codex_model`；仅当用户明确给出准确模型 ID（或用户规则明确映射）且面板已开启「允许按单指定」时才传，禁止根据“快一点/便宜点”自行猜测模型名。
-- 「允许按单指定」开启时，面板默认模型优先于环境变量并跨本机对话生效；显式 `codex_model` 仅覆盖当单；切换 DSH 保留选择，切回「跟随配置」暂停生效。
+- Codex、DSH 与 Claude 每轮均按任务难度设置 `effort`（用户显式指定优先）：`low` 用于纯机械改名/格式化，`medium` 用于常规脚本/单测/单模块修复，`high` 用于多文件改动与复杂排错，`xhigh` 用于核心算法或高危并发逻辑。`max` 仅 Claude Code 支持，Codex 与 DSH 最高使用 `xhigh`。
+- Codex 默认跟随 Monitor 环境变量或本机 CLI 配置，DSH 使用自身的模型设置，Claude 默认读取 `ANTIGRAVITY_MONITOR_CLAUDE_MODEL` 或本机 Claude Code 配置。日常派单与续跑省略 `codex_model`；仅当用户明确给出准确模型 ID（或用户规则明确映射）且面板已开启「允许按单指定」时才传，禁止根据“快一点/便宜点”自行猜测模型名。单次 Claude 派单可用 `claude_model` 仅覆盖该单，同样只在用户给出准确 ID 时使用。
+- 「允许按单指定」开启时，面板默认模型优先于环境变量并跨本机对话生效；显式 `codex_model` 仅覆盖当单；切换 DSH 或 Claude 保留选择，切回「跟随配置」暂停生效。
+- **Claude headless 权限语义（如实说明）**：只读派单使用 `plan` 权限模式并禁用 Edit / MultiEdit / Write / NotebookEdit；写派单默认 `full-access`（`bypassPermissions`）。`workspace-write` 对 Claude 仅使用 `acceptEdits` 加工具白名单，**不提供 OS 级目录隔离**，无法阻止访问工作区外路径；需要严格隔离时使用独立系统账户或容器。
 
 ## 4. 派单后自动跟进与独立验收
 

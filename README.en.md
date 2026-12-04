@@ -12,7 +12,7 @@
 [![Antigravity Codex Monitor trust badge](https://img.shields.io/endpoint?url=https%3A%2F%2Fhol.org%2Fapi%2Fregistry%2Fbadges%2Fplugin%3Fslug%3Dlyl101010%252Fantigravity-codex-monitor%26metric%3Dtrust%26style%3Dflat)](https://hol.org/registry/plugins/lyl101010%2Fantigravity-codex-monitor)
 
 > **Stop guessing what your background CLI agent is doing.**  
-> Dispatch coding, refactoring, and test tasks straight from **Google Antigravity** to your local **Codex CLI** or **DeepSeek Harness (DSH)**—and watch commands, syntax-highlighted diffs, adaptive progress bars, and token usage live in the side pane.
+> Dispatch coding, refactoring, and test tasks straight from **Google Antigravity** to your local **Codex CLI**, **DeepSeek Harness (DSH)**, or **Claude Code CLI**—and watch commands, syntax-highlighted diffs, adaptive progress bars, and token usage live in the side pane.
 
 Task history is polled locally every 0.8s with **zero extra LLM cost**, built as a native **MCP App** with **no `.asar` patching and no CDP injection**, so Antigravity updates won't break it.
 
@@ -42,27 +42,27 @@ Switch to DeepSeek Harness and the panel shifts into its signature blue theme wi
 
 ## Highlights in 2.x
 
-- **Codex & DSH in One Panel**  
-  Only have one executor installed? Your first task in a new conversation starts immediately with no extra prompt. Have both? Pick once per conversation and switch anytime from the header. Both executors run write tasks with full access by default, including files outside the workspace. Read-only dispatches use read-only permissions.
+- **Codex, DSH & Claude Code in One Panel**  
+  Only have one executor installed? Your first task in a new conversation starts immediately with no extra prompt. Have several? Pick once per conversation and switch anytime from the header. All three executors run write tasks with full access by default, including files outside the workspace. Read-only dispatches use read-only permissions.
 - **Adaptive Executor-Colored Progress Bars**  
-  Amber for Codex, blue for DSH. Pace adapts to the task description, similar completed runs, and observed work. With auto-follow enabled, the bar stays pinned above long command lists and briefly brightens on completion before revealing the summary.
+  Amber for Codex, blue for DSH, and Claude's own accent color. Pace adapts to the task description, similar completed runs, and observed work. With auto-follow enabled, the bar stays pinned above long command lists and briefly brightens on completion before revealing the summary.
 - **Live Commands, Highlighted Diffs & Token Breakdown**  
   Expand live shell/PowerShell output, syntax-highlighted source & Markdown reads, and red/green diffs. Check the real dispatcher and executor model, reasoning effort, and input/output/cache token totals at a glance. When long logs shorten a prompt or reply in the panel, use the inline button to read the full text.
 - **Two-Mode Codex Model Control (v2.2)**  
-  Defaults to **Follow configuration** (`ANTIGRAVITY_MONITOR_CODEX_MODEL` or local CLI default, blocking accidental model overrides). Switch to **Allow per-dispatch override** in the toolbar's Codex model settings (next to Codex Fast in narrow panes) to pick a persistent default across all local conversations from your live Codex CLI catalog, or pass an explicit `codex_model` for a single dispatch (`param > panel default > env > CLI default`). DSH preserves the selection, returning to **Follow configuration** suspends it, and **Antigravity keeps auto-selecting `effort` in both modes**.
-- **Answer Codex and DSH questions in the task card**
+  Defaults to **Follow configuration** (`ANTIGRAVITY_MONITOR_CODEX_MODEL` or local CLI default, blocking accidental model overrides). Switch to **Allow per-dispatch override** in the toolbar's Codex model settings (next to Codex Fast in narrow panes) to pick a persistent default across all local conversations from your live Codex CLI catalog, or pass an explicit `codex_model` for a single dispatch (`param > panel default > env > CLI default`). DSH and Claude preserve the selection, returning to **Follow configuration** suspends it, and **Antigravity keeps auto-selecting `effort` in both modes**. Claude reads `ANTIGRAVITY_MONITOR_CLAUDE_MODEL` by default, and a single dispatch may override it with `claude_model`.
+- **Answer Codex, DSH and Claude questions in the task card**
   Draft a reply while a task runs. When the executor asks a question, select its notification to jump to the right card, then pick an option or enter your own text. The card keeps the submitted answers under each question and shows delivery status. You can reopen the panel to read them. After a task finishes, use the reply button to continue in the same executor session and working directory.
 - **Built-in proactive delegation rules**
-  Enabling the plugin automatically loads collaboration rules in new conversations: Antigravity focuses on architecture planning, independent verification, and user-facing summaries, and **proactively dispatches** feature coding, refactoring, scripting, test authoring, batch work, visualizations, and read-only reviews to the active executor (Codex or DSH) without needing repeated reminders. Antigravity still handles 1–3 line micro-edits and quick lookups directly, and strictly honors explicit requests to edit directly, plan only, or pause. Copy `examples/codex-delegation-rule.md` into `~/.gemini/config/rules/` to customize the split further.
+  Enabling the plugin automatically loads collaboration rules in new conversations: Antigravity focuses on architecture planning, independent verification, and user-facing summaries, and **proactively dispatches** feature coding, refactoring, scripting, test authoring, batch work, visualizations, and read-only reviews to the active executor (Codex, DSH, or Claude) without needing repeated reminders. Antigravity still handles 1–3 line micro-edits and quick lookups directly, and strictly honors explicit requests to edit directly, plan only, or pause. Copy `examples/codex-delegation-rule.md` into `~/.gemini/config/rules/` to customize the split further.
 - **Automatic dispatch follow-up**
   With Antigravity's built-in scheduler and the plugin's follow-up hook enabled, choosing an executor is enough. Each wake delivers a scoped receipt to the original conversation. It reads the terminal result from its own artifacts, verifies the deliverable and reports back. Automatic follow-up needs no separate status-tool approval. Each dispatch has at most 20 checks. Wake-ups use normal host model usage. The panel remains available if the hook is disabled.
 
 - **Per-Task Codex Fast Toggle**  
-  In the first-dispatch dialog, leave Fast off for standard speed or turn it on for that Codex task. For subsequent tasks, the toolbar offers Fast, standard, or the project's CLI-configured speed. Switching to DSH preserves the next Codex preset. After one Codex dispatch, the toolbar returns to the project setting.
+  In the first-dispatch dialog, leave Fast off for standard speed or turn it on for that Codex task. For subsequent tasks, the toolbar offers Fast, standard, or the project's CLI-configured speed. Switching to DSH or Claude preserves the next Codex preset. After one Codex dispatch, the toolbar returns to the project setting.
 - **Read-Only → Write Resumes & Safe Git Checkouts**  
-  Start with a read-only inspection in a Git repo and continue seamlessly in an isolated writable worktree. The initial checkout carries over your **uncommitted edits/deletions/new files** as well as **initialized Git submodules** (Git 2.42+ required before a repo's first commit). If Git is missing or a submodule isn't ready, write tasks pause safely before launching so you can retry with the same dispatch ID once fixed; plain folders and read-only runs don't require Git, and no-project conversations share one scratch directory across both executors.
+  Start with a read-only inspection in a Git repo and continue seamlessly in an isolated writable worktree. The initial checkout carries over your **uncommitted edits/deletions/new files** as well as **initialized Git submodules** (Git 2.42+ required before a repo's first commit). If Git is missing or a submodule isn't ready, write tasks pause safely before launching so you can retry with the same dispatch ID once fixed; plain folders and read-only runs don't require Git, and no-project conversations share one scratch directory across all three executors.
 - **Conversation-Scoped History, One-Click Cancel & Cleanup**  
-  Opens on the current conversation by default; switch to **All History** to search across projects or inspect standalone Codex runs (even in narrow panes). Confirmations launch only the active task (with a cancel option for pending dispatches), you can stop a running Codex or DSH dispatch from its row’s **`⋮` → 立即终止本单** menu, and finished conversations can be permanently deleted from their **`⋮`** menu with a clear scope preview.
+  Opens on the current conversation by default; switch to **All History** to search across projects or inspect standalone Codex runs (even in narrow panes). Confirmations launch only the active task (with a cancel option for pending dispatches), you can stop a running Codex, DSH, or Claude dispatch from its row’s **`⋮` → 立即终止本单** menu, and finished conversations can be permanently deleted from their **`⋮`** menu with a clear scope preview.
 - **Opt-In In-Panel Updates**  
   Checks GitHub Releases on open (and every 6 hours while open). Nothing downloads until you click **Update to v…**; active tasks finish safely first, and local history stays readable offline.
 
@@ -73,7 +73,7 @@ Switch to DeepSeek Harness and the panel shifts into its signature blue theme wi
 ### Prerequisites
 1. **Google Antigravity 2.x** desktop app
 2. **Python 3.10+** (the UI is precompiled into a single HTML file—**no Node.js required**)
-3. **At least one local executor**: official **Codex CLI** (logged in) or **DeepSeek Harness** (`dsh headless` configured)
+3. **At least one local executor**: official **Codex CLI** (logged in), **DeepSeek Harness** (`dsh headless` configured), or **Claude Code CLI** (logged in)
 
 > 💡 **Codex Desktop & Login FAQ**:
 > - **Windows users**: Run `python install.py doctor` first. If no usable Codex CLI is found (for example, if you only installed the desktop app), install the standalone Codex CLI (`powershell -ExecutionPolicy ByPass -c "irm https://chatgpt.com/codex/install.ps1 | iex"` or `npm install -g @openai/codex`).
@@ -104,6 +104,16 @@ Pick the case that matches your setup:
   DSH reads the key through its own credential service—you never put API keys into this plugin, and future upgrades preserve this setting.
 - **Case C: DSH is not detected after install (portable / custom path)**  
   Run `python3 install.py doctor` to inspect detected paths. For an unregistered portable binary, add `"ANTIGRAVITY_MONITOR_DSH_PATH": "/absolute/path/to/dsh"` under the same `env` block and restart Monitor MCP.
+
+</details>
+
+<details>
+<summary><strong>🔑 Using Claude Code CLI? Click for login, path and permission semantics</strong></summary>
+
+- **Login & discovery**: The plugin reuses your local Claude Code CLI login (a working `claude` command is enough) and stores no separate key. For portable or custom installs, set `ANTIGRAVITY_MONITOR_CLAUDE_PATH` to the binary's absolute path.
+- **Model & timeout**: The model follows your local Claude Code configuration, can be pinned with `ANTIGRAVITY_MONITOR_CLAUDE_MODEL`, and a single dispatch can override it with `claude_model`. `ANTIGRAVITY_MONITOR_CLAUDE_TIMEOUT_S` sets the headless turn timeout in seconds.
+- **Headless permission semantics (stated honestly)**: Read-only dispatches use `plan` mode with Edit / MultiEdit / Write / NotebookEdit disabled. Write dispatches default to `full-access` (`bypassPermissions`). Setting `ANTIGRAVITY_MONITOR_WRITE_SANDBOX=workspace-write` makes Claude use `acceptEdits` plus an allowed-tool list; **this is not OS-level directory isolation** and does not prevent access outside the workspace. Use a separate OS account, container, or external controls when strict isolation is required.
+- **Reasoning effort**: Claude additionally supports `max` effort; Codex and DSH top out at `xhigh`.
 
 </details>
 
@@ -153,7 +163,7 @@ After installing, updating, or changing `mcp_config.json`, apply the changes in 
 - **Safe install**: Downloads only after you click **更新到 v… (Update)** and waits if a task is running (with a **Cancel waiting** option). Afterward, [restart Monitor MCP](#restart-monitor-mcp-in-antigravity).
 
 ### First Upgrade from `v1.x` or `v2.0.0–v2.1.0`
-- **From 1.x**: Version 2 adds optional **DeepSeek Harness (DSH)** support—**Codex-only workflows keep working unchanged** (the upgraded panel shows a one-time dismissible notice).
+- **From 1.x**: Version 2 adds optional **DeepSeek Harness (DSH)** and **Claude Code CLI** support—**Codex-only workflows keep working unchanged** (the upgraded panel shows a one-time dismissible notice).
 - **Safe in-place upgrade**: Your dispatch history, per-conversation executor choices, working Python interpreter, MCP environment variables, and workspace naming preferences are all preserved. Once upgraded, future updates happen inside the panel.
 
 Download and unzip the latest release (or run `git pull` inside your clone), then run:
@@ -179,10 +189,13 @@ Add any of these under `mcpServers.monitor.env` in `~/.gemini/config/plugins/ant
 | :--- | :--- | :--- |
 | `ANTIGRAVITY_MONITOR_CODEX_PATH` | Absolute path to a portable Codex CLI binary | Auto-detected |
 | `ANTIGRAVITY_MONITOR_DSH_PATH` | Absolute path to a portable DSH CLI binary | Auto-detected |
+| `ANTIGRAVITY_MONITOR_CLAUDE_PATH` | Absolute path to a portable Claude Code CLI binary | Auto-detected |
 | `ANTIGRAVITY_MONITOR_CODEX_MODEL_POLICY` | Override the panel policy with `inherit_only` or `allow_override` | Follow configuration, editable in the panel |
 | `ANTIGRAVITY_MONITOR_CODEX_MODEL` | Pin a Codex model for monitor dispatches only | Uses local Codex CLI config |
+| `ANTIGRAVITY_MONITOR_CLAUDE_MODEL` | Pin a Claude model for monitor dispatches only (a single dispatch can override it with `claude_model`) | Uses local Claude Code CLI config |
+| `ANTIGRAVITY_MONITOR_CLAUDE_TIMEOUT_S` | Headless Claude turn timeout in seconds | Built-in default |
 | `ANTIGRAVITY_MONITOR_DSH_STORED_AUTH=1` | Opt in to credentials saved in DSH Desktop | Disabled |
-| `ANTIGRAVITY_MONITOR_WRITE_SANDBOX` | Codex and DSH write tasks use full access by default. Set `workspace-write` to restrict them to the workspace. Upgrades preserve explicit settings. | `full-access` (read-only dispatches use `read-only`) |
+| `ANTIGRAVITY_MONITOR_WRITE_SANDBOX` | Codex and DSH write tasks use full access by default; `workspace-write` restricts them to the workspace. For Claude, `workspace-write` only selects `acceptEdits` plus an allowed-tool list and **provides no OS directory isolation**, so it cannot block paths outside the workspace. Upgrades preserve explicit settings. | `full-access` (read-only dispatches use `read-only`) |
 
 **Manual CLI cancellation & archiving** (run inside the installed plugin directory):
 - Stop a running Codex dispatch: `python3 dispatch_log.py --cancel DISPATCH_ID` (or use the in-panel Cancel control)
@@ -194,13 +207,13 @@ Add any of these under `mcpServers.monitor.env` in `~/.gemini/config/plugins/ant
 ```bash
 python3 install.py uninstall
 ```
-The default uninstall removes the plugin directory. When `CODEX_HOME` or `DSH_HOME` is inside it, upgrades and uninstall keep the data subtree and MCP settings in place, lists the retained paths, and supports reinstalling in the same location.
+The default uninstall removes the plugin directory. When `CODEX_HOME`, `DSH_HOME`, or `CLAUDE_CONFIG_DIR` is inside it, upgrades and uninstall keep the data subtree and MCP settings in place, lists the retained paths, and supports reinstalling in the same location.
 
 ---
 
 ## How It Works & Local Data
 
-![Antigravity dispatches tasks through the local Monitor MCP server to Codex or DeepSeek. The monitor panel syncs progress every 0.8 seconds.](assets/architecture-en-light.svg)
+![Antigravity dispatches tasks through the local Monitor MCP server to Codex, DeepSeek, or Claude. The monitor panel syncs progress every 0.8 seconds.](assets/architecture-en-light.svg)
 
 Monitor stores its own dispatch history, executor choices, command output, and usage counters locally (the optional HTTP preview binds strictly to `127.0.0.1`). Each executor communicates with its configured model service according to its own settings.
 
