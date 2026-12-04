@@ -477,7 +477,7 @@ class DispatchTests(unittest.TestCase):
 
     def test_no_executor_reports_installation_and_allows_retry(self):
         with patch.object(routing, "executable", return_value=None):
-            with self.assertRaisesRegex(ValueError, "未检测到 Codex 或 DSH"):
+            with self.assertRaisesRegex(ValueError, "未检测到 Codex、DSH 或 Claude"):
                 self.prepare("A", "first")
             self.assertIsNone(routing.context_state("A")["pending_choice"])
             self.spawn.assert_not_called()
@@ -1010,7 +1010,7 @@ class DispatchTests(unittest.TestCase):
         self.assertIsNone(dispatch_status.summary("A", "job")["attempt_id"])
         routing.set_speed("A", "fast", "job")
         with routing.connection() as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 10)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 11)
         self.assertEqual(routing.context_state("A")["pending_choice"]["codex_speed"], "fast")
         routing.choose("A", "codex", "job")
         self.assertEqual(dashboard_server.build_state()["sessions"][0]["turns"][0]["codex_speed"], "fast")

@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 import dispatch_log
+from codex_paths import claude_home
 import dsh_control
 from executables import codex_command
 from interaction_io import stdout_queue
@@ -173,6 +174,28 @@ def delete_dsh(sid):
     dsh_groups.atomic_write(pending / ("removed-" + sid + ".json"), json.dumps({"session": sid}).encode())
 
 
+def delete_claude(sid):
+    if not routing.is_identity(sid) or "/" in sid or "\\" in sid or ".." in sid:
+        raise ValueError("Claude 会话编号无效")
+    home = Path(os.path.abspath(claude_home()))
+    projects = home / "projects"
+    if not projects.is_dir():
+        return
+    safe_child(home, projects)
+    for project_dir in projects.iterdir():
+        if not project_dir.is_dir():
+            continue
+        safe_child(projects, project_dir)
+        transcript = project_dir / f"{sid}.jsonl"
+        if transcript.exists():
+            safe_child(project_dir, transcript)
+            transcript.unlink(missing_ok=True)
+        session_dir = project_dir / sid
+        if session_dir.is_dir():
+            safe_child(project_dir, session_dir)
+            shutil.rmtree(session_dir)
+
+
 def codex_family(sid):
     from dashboard_server import state_database
     path = state_database()
@@ -240,7 +263,7 @@ def deletion(dispatch_id, session_id, conversation_id="", all_history=False, con
                     raise ValueError("这段原生会话的删除正在进行，请刷新后重试")
         try:
             if native:
-                (delete_codex if executor == "codex" else delete_dsh)(native)
+                {"codex": delete_codex, "dsh": delete_dsh, "claude": delete_claude}[executor](native)
         except Exception:
             with routing.connection(True) as db:
                 db.execute("DELETE FROM deleting_sessions WHERE revision=?", (revision,))

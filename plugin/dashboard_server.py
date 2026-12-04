@@ -1259,7 +1259,7 @@ def stop_dispatch(dispatch_id, run_token, scope):
         if not any(t.get("dispatch_id") == dispatch_id and t.get("cancel_token") == run_token
                    for session in snapshot["sessions"] for t in session["turns"]):
             raise ValueError("当前范围内找不到这笔正在运行的任务")
-    if job and job["executor"] == "dsh":
+    if job and job["executor"] in ("dsh", "claude"):
         if job["status"] != "running" or job["control"] != run_token:
             raise ValueError("这笔任务已结束或已重新启动")
         dsh_control.request_stop(run_token)

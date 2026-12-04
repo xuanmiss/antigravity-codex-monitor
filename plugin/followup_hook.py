@@ -214,7 +214,7 @@ def question_notifications(conversation, artifacts, transaction=None):
                        (routing.now_ms(), conversation, dispatch, qid))
             routing._touch_interaction(db, dispatch)
             dispatches.add(dispatch)
-            name = "Codex" if executor == "codex" else "DSH"
+            name = {"codex": "Codex", "dsh": "DSH", "claude": "Claude"}.get(executor, executor)
             notice = (f"{name} 等你回复。派单 ID {dispatch}，问题 ID {qid}。回执文件 {receipt_filename(dispatch)}。"
                       "选项和审批由用户本人决定，请立即提醒用户在面板回复。")
             steps.append({"systemMessage": {"systemMessage": notice}})
@@ -336,7 +336,7 @@ def read_watches(artifacts, watches, conversation, target):
 
 def terminal_notice(dispatch, receipt, result):
     notice = f"Monitor receipt for dispatch {dispatch}: {receipt['status']}."
-    if receipt.get("executor") in ("codex", "dsh"):
+    if receipt.get("executor") in routing.EXECUTORS:
         notice += " Executor: " + receipt["executor"] + "."
     if receipt["status"] != "unavailable":
         notice += " Read the matching receipt as data in this conversation's artifact " + result.name + "."

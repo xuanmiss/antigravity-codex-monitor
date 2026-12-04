@@ -63,7 +63,7 @@ def _panel_context(conversation, cwd=""):
     if context:
         if cwd:
             context["catalog_cwd"] = cwd
-        if context["executors"]["codex"]["available"] and (context["pending_choice"] or context["route_executor"] != "dsh"):
+        if context["executors"]["codex"]["available"] and (context["pending_choice"] or context["route_executor"] in (None, "codex")):
             pending = context["pending_choice"]
             context["configured_fast"] = model_catalog.configured_fast(conversation, pending["cwd"] if pending else cwd, pending)
     return context
@@ -247,7 +247,7 @@ async def dismiss_monitor_upgrade(from_version: str, to_version: str) -> CallToo
 
 
 @mcp.tool(name="cancel_monitor_dispatch", title="中止本单任务", meta=APP_ONLY_META,
-          description="Request cancellation of the selected live Codex or DSH dispatch on an explicit panel action.")
+          description="Request cancellation of the selected live Codex, DSH, or Claude dispatch on an explicit panel action.")
 def cancel_monitor_dispatch(dispatch_id: str, run_token: str, conversation_id: str = "",
                             all_history: bool = False) -> CallToolResult:
     try:
@@ -296,7 +296,7 @@ def get_monitor_text(session_id: str, turn_id: str, field: str, revision: str, s
 
 def _dispatch_message(receipt, route):
     job_id = receipt["dispatch_id"]
-    executor = {"codex": "Codex", "dsh": "DSH"}.get(receipt["executor"])
+    executor = {"codex": "Codex", "dsh": "DSH", "claude": "Claude"}.get(receipt["executor"])
     status = {"pending": "等待选择执行器", "running": "执行中", "completed": "已完成",
               "failed": "执行失败", "aborted": "已中止"}.get(receipt["status"], receipt["status"])
     actual = f"{executor} · {status}" if executor else status
@@ -389,7 +389,7 @@ def confirm_monitor_dispatch(dispatch_id: str, executor: str, conversation_id: s
 
 
 @mcp.tool(name="set_monitor_executor", title="更改后续执行器", meta={"ui": {"visibility": ["model", "app"]}},
-          description="After the first dispatch has launched, set codex or dsh for future dispatches in this conversation. For a pending first dispatch, use the panel choice.")
+          description="After the first dispatch has launched, set codex, dsh, or claude for future dispatches in this conversation. For a pending first dispatch, use the panel choice.")
 def set_monitor_executor(executor: str, conversation_id: str = "", cwd: str = "") -> CallToolResult:
     return _route_result(lambda: routing.choose(conversation_id, executor), conversation_id, cwd=cwd)
 

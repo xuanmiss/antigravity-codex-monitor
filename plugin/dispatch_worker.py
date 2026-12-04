@@ -11,6 +11,7 @@ import tempfile
 import time
 
 from question_detect import detect_text_question
+import claude_worker
 import dsh_control
 from dsh_bridge import QuestionBridge
 from interaction_io import stdout_queue
@@ -57,7 +58,7 @@ def edit_event(events, index):
 
 def save(job, trace, status="running", *, native_session=None):
     events = trace.get("events")
-    data = {k: v for k, v in trace.items() if k not in ("_text_question", "_ack_forwarded")}
+    data = {k: v for k, v in trace.items() if k not in ("_text_question", "_ack_forwarded", "_last_assistant_text")}
     attempt = job["attempt_id"]
     stamp = routing.now_ms()
     if isinstance(events, EventJournal):
@@ -412,14 +413,16 @@ def run_codex(job, trace, diagnostics):
 
 
 def dsh_handoff(job, trace):
-    # DSH binds a native session to its original cwd. Start its writable successor in the
-    # checkout with the conversation's prior prompts and answers, without editing DSH history.
+    # DSH and Claude Code bind a native session to its original cwd. Start its writable successor
+    # in the checkout with the conversation's prior prompts and answers, without editing native history.
+    executor = job.get("executor") or "dsh"
+    label = "Claude Code" if executor == "claude" else "DSH"
     recent = []
     remaining = 64_000
     with routing.connection() as db:
         turns = db.execute("""SELECT prompt, json_extract(trace,'$.final_message') AS reply FROM jobs
-            WHERE conversation=? AND executor='dsh' AND json_extract(trace,'$.session_id')=?
-            ORDER BY started DESC, rowid DESC""", (job["conversation"], job["resume"]))
+            WHERE conversation=? AND executor=? AND json_extract(trace,'$.session_id')=?
+            ORDER BY started DESC, rowid DESC""", (job["conversation"], executor, job["resume"]))
         for turn in turns:
             entry = f"任务\n{turn['prompt']}\n回复\n{turn['reply'] or ''}"
             if len(entry) > remaining:
@@ -431,7 +434,7 @@ def dsh_handoff(job, trace):
                 break
     history = "\n\n".join(reversed(recent))
     trace["handoff_from"] = job["resume"]
-    trace["events"].append(dict(kind="commentary", ts="", text="已在 Git 工作副本新开 DSH 会话，接续原会话的任务和回复。"))
+    trace["events"].append(dict(kind="commentary", ts="", text=f"已在 Git 工作副本新开 {label} 会话，接续原会话的任务和回复。"))
     prompt = f"以下是原会话记录。本轮在当前 Git 工作副本内工作，历史项目路径对应副本中的同一位置。\n{history}\n\n本轮任务\n{job['prompt']}"
     return dict(job, resume="", prompt=prompt)
 
@@ -471,7 +474,8 @@ def main(job_id, attempt=None):
                 routing.reap_interrupted()
                 time.sleep(0.25)
             check_cancel()
-            if job["executor"] == "dsh":
+            control = None
+            if job["executor"] in ("dsh", "claude"):
                 control = resources.enter_context(dsh_control.live_run())
                 trace["dsh_control"] = control[0]
                 save(job, trace)
@@ -489,7 +493,7 @@ def main(job_id, attempt=None):
                 trace["workspace_kind"] = "worktree"
             if native_dir and native_dir != Path(workdir):
                 trace["source_workdir"] = str(native_dir)
-                if job["executor"] == "dsh":
+                if job["executor"] in ("dsh", "claude"):
                     job = dsh_handoff(job, trace)
             save(job, trace)
             job = dict(job)
@@ -499,6 +503,8 @@ def main(job_id, attempt=None):
             check_cancel()
             if job["executor"] == "dsh":
                 status = run_dsh(job, trace, diagnostics, control)
+            elif job["executor"] == "claude":
+                status = claude_worker.run_claude(job, trace, diagnostics, control, sys.modules[__name__])
             else:
                 status = run_codex(job, trace, diagnostics)
             if status == "failed":

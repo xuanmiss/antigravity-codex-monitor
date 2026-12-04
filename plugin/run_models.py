@@ -213,4 +213,12 @@ def labels(job, trace):
         if usage is not None:
             result["tokens"] = usage
         result.update(model=model, model_display=display, effort=effort)
+    elif job["executor"] == "claude":
+        result.update(
+            model=trace.get("model", ""),
+            model_display=trace.get("model_display", ""),
+            effort=trace.get("effort") or (job["effort"] if "effort" in job.keys() else ""),
+        )
+        if trace.get("tokens") is not None:
+            result["tokens"] = trace["tokens"]
     return {key: value for key, value in result.items() if value}

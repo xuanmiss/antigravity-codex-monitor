@@ -17,7 +17,7 @@ import legacy_dispatch
 import run_models
 
 ROOT = pathlib.Path(__file__).resolve().parent
-EXECUTORS = ("codex", "dsh")
+EXECUTORS = ("codex", "dsh", "claude")
 CODEX_SPEEDS = ("inherit", "fast", "standard")
 
 
@@ -149,6 +149,14 @@ def connection(write=False):
                 db.execute("""CREATE TABLE IF NOT EXISTS deleting_sessions (executor TEXT, native TEXT,
                     revision TEXT NOT NULL, PRIMARY KEY(executor,native))""")
                 db.execute("PRAGMA user_version=10")
+            if db.execute("PRAGMA user_version").fetchone()[0] < 11:
+                for name, operation in (("insert", "INSERT"), ("update", "UPDATE OF requested_codex_model, launch_codex_model, executor, status")):
+                    db.execute(f"DROP TRIGGER IF EXISTS jobs_model_{name}")
+                    db.execute(f"""CREATE TRIGGER jobs_model_{name} BEFORE {operation} ON jobs
+                        WHEN NEW.requested_codex_model <> '' AND
+                          ((NEW.executor IS NOT NULL AND NEW.executor <> 'codex') OR (NEW.status = 'running' AND NEW.launch_codex_model IS NULL))
+                        BEGIN SELECT RAISE(ABORT, 'invalid explicit Codex model dispatch'); END""")
+                db.execute("PRAGMA user_version=11")
             db.execute("CREATE INDEX IF NOT EXISTS job_scope ON jobs(conversation,status,created)")
         else:
             db.execute("BEGIN")
@@ -508,7 +516,7 @@ def native_session_head(db, executor, session):
 
 def continuation_session(executor, trace, native_session_id=None):
     sid = native_session_id or trace.get("session_id")
-    if executor not in EXECUTORS or not is_identity(sid) or executor == "dsh" and trace.get("handoff_from") == sid:
+    if executor not in EXECUTORS or not is_identity(sid) or executor in ("dsh", "claude") and trace.get("handoff_from") == sid:
         return ""
     return sid
 
@@ -1009,7 +1017,7 @@ def prepare(conversation, job_id, prompt, cwd, mode="write", effort="medium", re
         if route in unhealthy:
             raise ValueError(f"对话已选 {route}，该执行器暂时不可用，请重新检测或在面板切换执行器。")
         if not available:
-            raise ValueError("未检测到 Codex 或 DSH，请安装并配置其中一个执行器后重试派单")
+            raise ValueError("未检测到 Codex、DSH 或 Claude，请安装并配置其中一个执行器后重试派单")
         if old and len(available) > 1:
             if codex_model:
                 require_override(db)
@@ -1070,7 +1078,7 @@ def cancel_pending(conversation, job_id):
 def choose(conversation, executor, job_id="", *, codex_speed=None):
     identity(conversation)
     if executor not in EXECUTORS:
-        raise ValueError("请选择 Codex 或 DSH")
+        raise ValueError("请选择 Codex、DSH 或 Claude")
     if codex_speed is not None and (not job_id or executor != "codex" or codex_speed not in CODEX_SPEEDS):
         raise ValueError("请仅为这笔 Codex 派单选择随配置、标准或 Fast")
     available = executable(executor)
@@ -1271,7 +1279,7 @@ def turn_worker_fields(row, trace):
         fields["worker_running"] = True
         if "attempt_id" in row.keys() and row["attempt_id"]:
             fields["cancel_token"] = row["attempt_id"]
-    if row["executor"] == "dsh":
+    if row["executor"] in ("dsh", "claude"):
         run = trace.get("dsh_control") or {}
         if row["status"] == "running" and lease_path(database(), run):
             fields.setdefault("cancel_token", run["run_token"])
@@ -1405,7 +1413,7 @@ def merge_sessions(sessions, limit, requested, repo_identity, format_time, conve
         started, updated, status = row["started"], row["updated"], row["status"]
         events = trace.get("events", [])
         turn = dict(turn_id=did, dispatch_id=did, conversation_id=row["conversation"], executor=row["executor"],
-                    native_session_id=trace.get("session_id") or "", model="", effort=row["effort"] if row["executor"] == "codex" else "",
+                    native_session_id=trace.get("session_id") or "", model="", effort=row["effort"] if row["executor"] in ("codex", "claude") else "",
                     cwd=cwd, workspace_kind=trace.get("workspace_kind"), prompt=row["prompt"], final_message=trace.get("final_message", ""), status=status,
                     started_ms=started, started_fmt=format_time(started), ended_fmt="",
                     last_event_ms=trace.get("last_event_ms"), duration_s=None,

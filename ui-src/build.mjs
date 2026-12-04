@@ -107,18 +107,32 @@ const css = `
   --ink: #e8eef7; --ink-2: #9fb0c7; --ink-3: #7b8fa9; --border: #263449; --border-soft: #1d2839;
   --clay: #4d8bff; --accent-text: #79aaff; --clay-soft: #1d3152; --ag-accent: #8ca4e8;
 }
+[data-theme="light"][data-route="claude"], [data-theme="light"] [data-executor="claude"] {
+  --canvas: #f8f6fc; --surface: #fff; --surface-subtle: #f2effa; --surface-warm: #eae4f6;
+  --code-bg: #f1edf8; --bubble-ag: #ede9fa; --bubble-ag-border: #d4cbf0;
+  --ink: #1e182e; --ink-2: #52476b; --ink-3: #64597d; --border: #ddd6ec; --border-soft: #ebe6f5;
+  --clay: #6d4aff; --accent-text: #5b38e6; --clay-soft: #e7e1fd;
+  --sage: #1c6b4a; --crimson: #b1352f; --amber: #9a5b13; --ag-accent: #55489a;
+}
+[data-theme="dark"][data-route="claude"], [data-theme="dark"] [data-executor="claude"] {
+  --canvas: #13111c; --surface: #1b1826; --surface-subtle: #171421; --surface-warm: #241f33;
+  --code-bg: #100e18; --bubble-ag: #221d33; --bubble-ag-border: #383054;
+  --ink: #edeaf6; --ink-2: #b0a7c9; --ink-3: #8a80a6; --border: #2e2842; --border-soft: #221e33;
+  --clay: #a78bfa; --accent-text: #c4b5fd; --clay-soft: #2b2447; --ag-accent: #8ca4e8;
+}
 [data-executor="codex"] { --accent-text: var(--clay); }
 [data-executor] { color: var(--ink); }
-[data-route="dsh"] .chat-header { box-shadow: inset 0 2px var(--clay); }
-[data-executor="dsh"] .reply-card { border-left: 2px solid var(--clay); }
-[data-executor="dsh"] .trace-drawer { background: var(--surface-subtle); }
-[data-executor="dsh"] .live-chip, [data-executor="dsh"] .avatar-cx, [data-executor="dsh"] .mini-dsh { color: var(--accent-text); }
+[data-route="dsh"] .chat-header, [data-route="claude"] .chat-header { box-shadow: inset 0 2px var(--clay); }
+[data-executor="dsh"] .reply-card, [data-executor="claude"] .reply-card { border-left: 2px solid var(--clay); }
+[data-executor="dsh"] .trace-drawer, [data-executor="claude"] .trace-drawer { background: var(--surface-subtle); }
+[data-executor="dsh"] .live-chip, [data-executor="dsh"] .avatar-cx, [data-executor="dsh"] .mini-dsh,
+[data-executor="claude"] .live-chip, [data-executor="claude"] .avatar-cx, [data-executor="claude"] .mini-claude { color: var(--accent-text); }
 [hidden] { display: none !important; }
 .route-control, .route-options, .fast-group, .fast-switch { display: inline-flex; align-items: center; }
 .route-control { gap: 8px; font: 12px var(--sans); white-space: nowrap; color: var(--ink-2); }
 .route-options { gap: 2px; padding: 3px; border-radius: 999px; background: var(--surface-warm); box-shadow: inset 0 0 0 1px var(--border-soft); }
 .route-options button, .fast-switch, .speed-reset, .choice-later, .reopen-choice, .retry-detect { color: var(--ink-2); border: 0; background: transparent; font: inherit; cursor: pointer; border-radius: 999px; }
-.route-dsh-icon { width: 14px; height: 14px; vertical-align: -2px; margin-right: 3px; }
+.route-dsh-icon, .route-claude-icon { width: 14px; height: 14px; vertical-align: -2px; margin-right: 3px; }
 .route-options button { padding: 5px 10px; transition: color .16s, background .16s, box-shadow .16s; }
 .route-options button[aria-pressed="true"] { background: var(--surface); color: var(--accent-text,var(--clay)); box-shadow: 0 1px 4px #0002; font-weight: 650; }
 .route-options button:hover:enabled, .choice-later:hover, .speed-reset:hover { background: var(--surface); color: var(--ink); }
@@ -146,8 +160,10 @@ const css = `
 .choice-actions { display: grid; gap: 9px; }
 .choice-pick { --tone: #9f4d2c; --wash: #f8eee5; --rim: #e9cbb8; display: flex; align-items: center; gap: 12px; width: 100%; padding: 12px 14px; text-align: left; color: var(--ink); background: linear-gradient(105deg,var(--wash),var(--surface)); border: 1px solid var(--rim); border-radius: 17px; cursor: pointer; transition: transform .16s, box-shadow .16s, border-color .16s; }
 .choice-pick[data-pick="dsh"] { --tone: #265bb6; --wash: #eaf2ff; --rim: #cadbf1; }
+.choice-pick[data-pick="claude"] { --tone: #5b38e6; --wash: #efeafd; --rim: #d3c7f8; }
 [data-theme="dark"] .choice-pick { --tone: #eeaa89; --wash: #392d27; --rim: #554138; }
 [data-theme="dark"] .choice-pick[data-pick="dsh"] { --tone: #8ab5ff; --wash: #203049; --rim: #344963; }
+[data-theme="dark"] .choice-pick[data-pick="claude"] { --tone: #c4b5fd; --wash: #27203f; --rim: #3f3563; }
 .pick-medal, .pick-arrow { border-radius: 50%; display: grid; place-items: center; color: var(--tone); }
 .pick-medal { width: 37px; height: 37px; background: var(--surface); box-shadow: 0 1px 4px #0001; }
 .pick-medal svg { width: 24px; height: 24px; }
@@ -799,6 +815,7 @@ ${fs.readFileSync(path.join(here, 'conversation-menu.css'), 'utf8')}
 ${dshLicense}
     -->
     <symbol id="dsh-official" viewBox="0 0 1024 1024">${dshIcon}</symbol>
+    <symbol id="claude-official" viewBox="0 0 24 24"><path fill="currentColor" d="M12 2c.6 0 1.05.42 1.13 1l.52 4.1 2.95-2.9a1.1 1.1 0 0 1 1.56 1.56l-2.9 2.95 4.1.52c.58.08 1 .53 1 1.13s-.42 1.05-1 1.13l-4.1.52 2.9 2.95a1.1 1.1 0 0 1-1.56 1.56l-2.95-2.9-.52 4.1c-.08.58-.53 1-1.13 1s-1.05-.42-1.13-1l-.52-4.1-2.95 2.9a1.1 1.1 0 0 1-1.56-1.56l2.9-2.95-4.1-.52c-.58-.08-1-.53-1-1.13s.42-1.05 1-1.13l4.1-.52-2.9-2.95a1.1 1.1 0 0 1 1.56-1.56l2.95 2.9.52-4.1C10.95 2.42 11.4 2 12 2z"/></symbol>
     <clipPath id="gemStarClip">
       <path d="M12 1.2C12 7.18 7.18 12 1.2 12C7.18 12 12 16.82 12 22.8C12 16.82 16.82 12 22.8 12C16.82 12 12 7.18 12 1.2Z"/>
     </clipPath>
@@ -864,7 +881,7 @@ ${dshLicense}
     <header class="chat-header">
       <div class="route-control" id="route-control" hidden>
         <span class="route-label">下一个派发任务给</span><div class="route-options" role="group" aria-label="选择下一个派发任务的执行器">
-          <button type="button" data-route-pick="codex" aria-pressed="false"><span id="route-codex-icon" aria-hidden="true"></span>Codex</button><button type="button" data-route-pick="dsh" aria-pressed="false" title="DeepSeek Harness"><svg class="route-dsh-icon" viewBox="100 140 900 790" aria-hidden="true"><path fill="currentColor" d="${dshSilhouette}"/></svg>DSH</button>
+          <button type="button" data-route-pick="codex" aria-pressed="false"><span id="route-codex-icon" aria-hidden="true"></span>Codex</button><button type="button" data-route-pick="dsh" aria-pressed="false" title="DeepSeek Harness"><svg class="route-dsh-icon" viewBox="100 140 900 790" aria-hidden="true"><path fill="currentColor" d="${dshSilhouette}"/></svg>DSH</button><button type="button" data-route-pick="claude" aria-pressed="false" title="Claude Code"><svg class="route-claude-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#claude-official"/></svg>Claude</button>
         </div>
         <span id="route-fast" hidden><span class="fast-group">
           <button type="button" class="fast-switch" role="switch" aria-label="派发给 Codex 的任务速度" aria-checked="false" data-fast>
@@ -1000,6 +1017,7 @@ ${dshLicense}
       <div class="choice-actions">
         <button type="button" data-pick="codex" class="choice-pick" aria-label="派给 Codex"><span class="pick-medal" id="choice-codex" aria-hidden="true"></span><span class="pick-name">派给 Codex<small>Codex CLI</small></span><span class="pick-arrow">${arrow}</span></button>
         <button type="button" data-pick="dsh" class="choice-pick" aria-label="派给 DSH"><span class="pick-medal" id="choice-dsh" aria-hidden="true"></span><span class="pick-name">派给 DSH<small>DeepSeek Harness</small></span><span class="pick-arrow">${arrow}</span></button>
+        <button type="button" data-pick="claude" class="choice-pick" aria-label="派给 Claude"><span class="pick-medal" id="choice-claude" aria-hidden="true"></span><span class="pick-name">派给 Claude<small>Claude Code CLI</small></span><span class="pick-arrow">${arrow}</span></button>
       </div>
       <div id="choice-speed" class="choice-foot"><span data-choice-speed-label>本单速度 · 标准</span>${fastControl("本单 Codex Fast")}</div>
       <p class="choice-note">本对话会记住选择，之后可在顶栏改派。</p>
