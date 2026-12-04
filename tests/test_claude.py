@@ -1,6 +1,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -622,6 +623,53 @@ class ClaudeUnitTests(unittest.TestCase):
         self.assertIn('data-route-pick="claude"', html)
         self.assertIn('data-pick="claude"', html)
         self.assertIn('id="claude-official"', html)
+
+    @unittest.skipUnless(shutil.which("node") and (ROOT / "ui-src/node_modules/esbuild").exists(), "Node.js + esbuild required")
+    def test_ui_three_executor_validation_and_rendering(self):
+        script = r'''
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const { transformSync, buildSync } = require('esbuild');
+const source = fs.readFileSync('app.ts', 'utf8');
+const start = source.indexOf('function esc(');
+const end = source.indexOf('function applyIncoming(');
+const { code } = transformSync(source.slice(start, end), { loader: 'ts' });
+const syntax = buildSync({entryPoints:['highlighting.ts'], bundle:true, format:'iife', globalName:'syntax', write:false}).outputFiles[0].text;
+const feed = {querySelectorAll: () => []};
+const context = {
+  window: {matchMedia: () => ({matches:true})},
+  document: { getElementById: (id) => id === 'chat-feed' ? feed : null, querySelectorAll: () => [] },
+  app: null, refreshConversationMenu: undefined, stopFeedback: new Map(), expandedKeys: new Set(), userToggledTraces: new Map(), earlierEvents: new Map(),
+  GEMINI_SVG: '', OPENAI_SVG: '<svg>codex</svg>', DSH_SVG: '<svg>dsh</svg>', CLAUDE_SVG: '<svg>claude</svg>',
+  MINI_GEMINI_SVG: '', MINI_OPENAI_SVG: '', MINI_DSH_SVG: '', MINI_CLAUDE_SVG: '', MINI_ARROW_SVG: '',
+  autoFollow: false, searchQuery: '', selectedSid: null, pinnedTarget: null, runningAtPinRelease: null,
+};
+vm.runInNewContext(syntax + '\nObject.assign(this, syntax);\n' + code, context);
+assert.equal(context.executorLabel('codex'), 'Codex');
+assert.equal(context.executorLabel('dsh'), 'DSH');
+assert.equal(context.executorLabel('claude'), 'Claude');
+assert.equal(context.executorIcon('claude'), '<svg>claude</svg>');
+const validState = {
+  conversation_id: 'chat-1',
+  route_executor: 'claude',
+  executors: { codex: {available: true}, dsh: {available: false, reason: 'missing'}, claude: {available: true} },
+  sessions: [{
+    session_id: 's-claude',
+    executor: 'claude',
+    status: 'running',
+    turns: [{ turn_id: 't1', executor: 'claude', status: 'running', prompt: 'hi', final_message: '', files: [], events: [] }],
+  }],
+};
+assert.equal(context.isDashboardState(validState), true);
+assert.equal(context.isDashboardState({...validState, route_executor: 'unknown'}), false);
+assert.equal(context.latestTaskActivity(validState.sessions[0]).text, '等待 Claude 返回首条活动…');
+context.state = validState;
+context.render();
+assert.ok(feed.innerHTML.includes('aria-label="Claude 任务进度"'));
+assert.ok(feed.innerHTML.includes('data-executor="claude"'));
+'''
+        subprocess.run([shutil.which("node"), "-e", script], cwd=ROOT / "ui-src", check=True, timeout=15)
 
 
 if __name__ == "__main__":
