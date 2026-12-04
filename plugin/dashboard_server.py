@@ -7,6 +7,7 @@ import dsh_control
 import workspace_names
 import legacy_dispatch
 import run_models
+import worktree_diff
 import worktree_ops
 from rollout_compat import is_user_context, legacy_item, message_text
 from state_payload import _fit_state, event_page, turn_text_page, MAX_PAYLOAD_BYTES
@@ -1411,7 +1412,23 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if url.path == "/api/update":
             self.update_json(updates.update_result(updates.monitor.check, parse_qs(url.query).get('manual') == ['1']))
             return
-        if url.path in ("/api/state", "/api/history", "/api/text"):
+        if url.path == "/api/worktree/diff":
+            # A cross-origin read must not be able to exfiltrate repository contents.
+            origin = self.headers.get("Origin")
+            if origin and origin != "http://" + self.headers["Host"]:
+                self.update_json({"error": "请求来源无效", "code": "forbidden"}, 403)
+                return
+            opts = parse_qs(url.query, keep_blank_values=True)
+            get = lambda key: opts.get(key, [""])[0]
+            try:
+                data = worktree_diff.worktree_diff(get("dispatch_id")[:128], get("conversation_id")[:128])
+            except (ValueError, OSError, sqlite3.Error) as exc:
+                self.update_json({"error": str(exc),
+                                  "code": getattr(exc, "code", "worktree_diff_failed")}, 400)
+                return
+            body = json.dumps({"worktree_diff": data}, ensure_ascii=False).encode("utf-8")
+            content_type = "application/json; charset=utf-8"
+        elif url.path in ("/api/state", "/api/history", "/api/text"):
             opts = parse_qs(url.query, keep_blank_values=True)
             get = lambda key: opts.get(key, [""])[0]
             query = get("query")[:240]

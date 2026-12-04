@@ -15,6 +15,7 @@ import model_catalog
 import conversation_delete
 import routing
 import updates
+import worktree_diff
 import worktree_ops
 from state_payload import _fit_state, _payload_size, event_page, turn_text_page, MAX_PAYLOAD_BYTES
 import dashboard_server as dashboard_server_loader
@@ -245,6 +246,29 @@ def discard_monitor_worktree(dispatch_id: str, conversation_id: str = "", dry_ru
         return CallToolResult(content=[TextContent(type="text", text=str(exc))],
                               structuredContent={"error": str(exc),
                                                  "code": getattr(exc, "code", "worktree_failed")},
+                              isError=True)
+
+
+WORKTREE_DIFF_TOOL = worktree_diff.TOOL_NAME
+if len("mcp_antigravity-codex-monitor_monitor_" + WORKTREE_DIFF_TOOL) > 64:
+    raise ValueError("Monitor worktree diff tool exceeds the host name limit")
+
+
+@mcp.tool(name=WORKTREE_DIFF_TOOL, title="审阅完整 Diff", meta=APP_ONLY_META,
+          annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True,
+                       "openWorldHint": False},
+          description="Load the complete, structured Git worktree diff for one dispatch on demand. Covers committed, staged, unstaged and untracked text files against the worktree base commit, with per-hunk old/new line numbers, binary and truncation flags. The result carries a deterministic diff_revision: reload it before submitting inline review comments so stale anchors are visible. Never included in polling payloads.")
+def get_worktree_diff(dispatch_id: str, conversation_id: str = "") -> CallToolResult:
+    try:
+        result = worktree_diff.worktree_diff(dispatch_id, conversation_id)
+        files = len(result["files"])
+        text = f"{files} 个文件" + ("（Diff 已截断）" if result["truncated"] else "")
+        return CallToolResult(content=[TextContent(type="text", text=text)],
+                              structuredContent={"worktree_diff": result})
+    except (ValueError, OSError, sqlite3.Error) as exc:
+        return CallToolResult(content=[TextContent(type="text", text=str(exc))],
+                              structuredContent={"error": str(exc),
+                                                 "code": getattr(exc, "code", "worktree_diff_failed")},
                               isError=True)
 
 
