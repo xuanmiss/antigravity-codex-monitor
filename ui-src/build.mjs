@@ -295,34 +295,24 @@ html, body {
   display: flex; flex-direction: column; overflow: hidden;
 }
 .side-brand {
-  display: flex; align-items: center; gap: 11px;
-  padding: 15px 14px 12px;
+  display: flex; align-items: center; gap: 10px;
+  padding: 14px 14px 10px;
 }
 .brand-medallions {
-  display: inline-flex; align-items: center; flex-shrink: 0;
+  display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0;
 }
 .medal {
-  width: 38px; height: 38px; border-radius: 999px;
-  background: #ffffff;
-  border: 1px solid var(--border);
-  box-shadow: 0 2px 6px rgba(28, 25, 21, 0.07);
+  width: 20px; height: 20px;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
   display: grid; place-items: center;
   position: relative;
-  overflow: hidden;
+  color: var(--ink-2);
 }
-[data-theme="dark"] .medal-gpt { background: var(--surface); }
-.medal-ag { z-index: 2; }
-.medal-gpt {
-  margin-left: -10px; z-index: 1;
-  box-shadow: 0 0 0 2.5px var(--surface-subtle), 0 2px 6px rgba(28, 25, 21, 0.07);
-  color: var(--ink);
-}
-.medal-ag img {
-  width: 34px; height: 34px;
-  object-fit: cover; display: block;
-  transform: scale(1.16);
-}
-.medal-gpt svg { width: 22px; height: 22px; display: block; }
+.medal-ag { color: var(--ink-2); }
+.medal-gpt { color: var(--ink); }
+.medal svg, .medal .avatar-svg { width: 17px; height: 17px; display: block; }
 .brand-copy { display: flex; flex-direction: column; min-width: 0; line-height: 1.24; }
 .brand-title {
   font-family: var(--serif); font-size: 15.5px; font-weight: 500;
@@ -815,7 +805,21 @@ ${fs.readFileSync(path.join(here, 'conversation-menu.css'), 'utf8')}
 ${dshLicense}
     -->
     <symbol id="dsh-official" viewBox="0 0 1024 1024">${dshIcon}</symbol>
-    <symbol id="claude-official" viewBox="0 0 24 24"><path fill="currentColor" d="M12 2c.6 0 1.05.42 1.13 1l.52 4.1 2.95-2.9a1.1 1.1 0 0 1 1.56 1.56l-2.9 2.95 4.1.52c.58.08 1 .53 1 1.13s-.42 1.05-1 1.13l-4.1.52 2.9 2.95a1.1 1.1 0 0 1-1.56 1.56l-2.95-2.9-.52 4.1c-.08.58-.53 1-1.13 1s-1.05-.42-1.13-1l-.52-4.1-2.95 2.9a1.1 1.1 0 0 1-1.56-1.56l2.9-2.95-4.1-.52c-.58-.08-1-.53-1-1.13s.42-1.05 1-1.13l4.1-.52-2.9-2.95a1.1 1.1 0 0 1 1.56-1.56l2.95 2.9.52-4.1C10.95 2.42 11.4 2 12 2z"/></symbol>
+    <symbol id="claude-official" viewBox="0 0 24 24">
+      <g stroke="currentColor" stroke-width="1.75" stroke-linecap="round">
+        <line x1="12" y1="12" x2="12" y2="2.8"/>
+        <line x1="12" y1="12" x2="16.5" y2="5.8"/>
+        <line x1="12" y1="12" x2="20.7" y2="9.2"/>
+        <line x1="12" y1="12" x2="19.3" y2="14.4"/>
+        <line x1="12" y1="12" x2="17.4" y2="19.4"/>
+        <line x1="12" y1="12" x2="12" y2="19.6"/>
+        <line x1="12" y1="12" x2="6.6" y2="19.4"/>
+        <line x1="12" y1="12" x2="4.7" y2="14.4"/>
+        <line x1="12" y1="12" x2="3.3" y2="9.2"/>
+        <line x1="12" y1="12" x2="7.5" y2="5.8"/>
+      </g>
+      <circle cx="12" cy="12" r="2.1" fill="currentColor"/>
+    </symbol>
     <clipPath id="gemStarClip">
       <path d="M12 1.2C12 7.18 7.18 12 1.2 12C7.18 12 12 16.82 12 22.8C12 16.82 16.82 12 22.8 12C16.82 12 12 7.18 12 1.2Z"/>
     </clipPath>
@@ -846,14 +850,8 @@ ${dshLicense}
     <div class="side-brand">
       <div class="brand-medallions" aria-hidden="true">
         <span class="medal medal-ag">
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <g clip-path="url(#gemStarClip)">
-              <rect width="24" height="24" fill="#4285F4"/>
-              <circle cx="4" cy="4" r="14" fill="url(#gemRed)"/>
-              <circle cx="4" cy="20" r="14" fill="url(#gemYellow)"/>
-              <circle cx="20" cy="20" r="13.5" fill="url(#gemGreen)"/>
-              <circle cx="20" cy="4" r="14" fill="url(#gemBlue)"/>
-            </g>
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M12 2.5C12 7.75 7.75 12 2.5 12C7.75 12 12 16.25 12 21.5C12 16.25 16.25 12 21.5 12C16.25 12 12 7.75 12 2.5Z"/>
           </svg>
         </span>
         <span class="medal medal-gpt" id="brand-medal">
