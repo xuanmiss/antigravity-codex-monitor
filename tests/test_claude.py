@@ -1,3 +1,4 @@
+from http.client import HTTPConnection
 import json
 import os
 from pathlib import Path
@@ -6,6 +7,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -81,6 +83,10 @@ if prompt == "KEEP_STDOUT":
     subprocess.Popen([sys.executable, "-c", "import time; time.sleep(5)"],
                      stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     emit({"type": "result", "subtype": "success", "result": "Final output before exit"})
+    sys.exit(0)
+
+if prompt == "DELAYED_RESULT":
+    emit({"type": "result", "subtype": "success", "result": "Delayed final output\nSecond line"})
     sys.exit(0)
 
 if prompt in ("ASK_QUESTION", "ASK_STRUCTURED"):
@@ -285,8 +291,7 @@ class ClaudeUnitTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "安全启动"):
                 executables.claude_command(shim)
             with patch.dict(os.environ, ANTIGRAVITY_MONITOR_CLAUDE_PATH=str(shim)):
-                with self.assertRaisesRegex(ValueError, "安全启动"):
-                    executables.claude_command(shim)
+                self.assertEqual(executables.claude_command(shim), [str(shim)])
             node.touch()
             self.assertEqual(executables.claude_command(shim), [str(node), str(entry)])
             with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, b"2.1.335", b"")) as run:
@@ -310,6 +315,16 @@ class ClaudeUnitTests(unittest.TestCase):
 
             shim.write_text("@echo custom", encoding="ascii")
             with self.assertRaisesRegex(ValueError, "ANTIGRAVITY_MONITOR_CLAUDE_PATH"):
+                executables.claude_command(shim)
+            self.assertEqual(executables.claude_command(shim, allow_custom=True), [str(shim)])
+            with patch.dict(os.environ, ANTIGRAVITY_MONITOR_CLAUDE_PATH=str(shim)):
+                self.assertEqual(executables.claude_command(shim), [str(shim)])
+
+    def test_windows_claude_explicit_shim_with_missing_package(self):
+        shim = self.root / "custom-claude.cmd"
+        shim.write_text(r'@node "%dp0%\node_modules\@anthropic-ai\claude-code\cli.js" %*', encoding="ascii")
+        with patch.object(sys, "platform", "win32"), patch.dict(os.environ, {}, clear=True):
+            with self.assertRaisesRegex(ValueError, "安全启动"):
                 executables.claude_command(shim)
             self.assertEqual(executables.claude_command(shim, allow_custom=True), [str(shim)])
             with patch.dict(os.environ, ANTIGRAVITY_MONITOR_CLAUDE_PATH=str(shim)):
@@ -431,6 +446,45 @@ class ClaudeUnitTests(unittest.TestCase):
         self.assertIn("-before\n+after", changes[1]["diff"])
         self.assertIn("+new cell", changes[2]["diff"])
 
+    def test_notebook_edit_diffs_snapshot_cell_source(self):
+        path = self.workdir / "real.ipynb"
+        trace = {"events": [], "workdir": str(self.workdir)}
+        notebook = {"nbformat": 4, "nbformat_minor": 5, "metadata": {}, "cells": [
+            {"id": "first", "cell_type": "markdown", "metadata": {}, "source": ["old heading\n", "old details\n"]},
+            {"id": "second", "cell_type": "markdown", "metadata": {}, "source": "remove me\n"},
+        ]}
+        path.write_text(json.dumps(notebook), encoding="utf-8")
+        edits = [
+            ("replace", "first", {"new_source": "new heading\n"}),
+            ("insert", "first", {"new_source": "inserted cell\n"}),
+            ("delete", "second", {}),
+        ]
+        blocks = [dict(type="tool_use", id=mode, name="NotebookEdit",
+                       input=dict(notebook_path=path.name, cell_id=cell_id, edit_mode=mode, **args))
+                  for mode, cell_id, args in edits]
+        claude_worker.project_claude_event(trace, {"type": "assistant", "message": {"content": blocks}}, 100)
+        notebook["cells"] = [
+            dict(notebook["cells"][0], source="new heading\n"),
+            {"id": "inserted", "cell_type": "markdown", "metadata": {}, "source": "inserted cell\n"},
+        ]
+        path.write_text(json.dumps(notebook), encoding="utf-8")
+        results = [dict(type="tool_result", tool_use_id=mode, is_error=False) for mode, _, _ in edits]
+        claude_worker.project_claude_event(trace, {"type": "user", "message": {"content": results}}, 200)
+        changes = [event["changes"][0] for event in trace["events"] if event["kind"] == "file_change"]
+        self.assertEqual([(change["path"], change["kind"]) for change in changes], [(path.name, "update")] * 3)
+        self.assertIn("-old heading\n-old details\n+new heading", changes[0]["diff"])
+        self.assertEqual(changes[1]["diff"], "@@ -0,0 +1 @@\n+inserted cell")
+        self.assertEqual(changes[2]["diff"], "@@ -1 +0,0 @@\n-remove me")
+
+    def test_normalize_claude_model(self):
+        for model in ("claude-opus-4-6[1m]", "claude-sonnet-4-5@20250929",
+                      "us.anthropic.claude-sonnet-4-5-20250929-v1:0"):
+            with self.subTest(model=model):
+                self.assertEqual(routing.normalize_claude_model(model), model)
+        for model in ("--bad", "foo;bar", "foo bar", "foo\tbar"):
+            with self.subTest(model=model), self.assertRaises(ValueError):
+                routing.normalize_claude_model(model)
+
     def test_migrate_v10_to_v12_and_guard_executor_models(self):
         insert = """INSERT INTO jobs (id,conversation,prompt,cwd,mode,effort,resume,executor,status,created,updated,
                     {column}) VALUES (?, 'chat', 'hi', '', 'write', 'low', '', ?, 'completed', 1, 1, ?)"""
@@ -506,10 +560,66 @@ class ClaudeUnitTests(unittest.TestCase):
             self.assertLess(time.monotonic() - start, 4)
         self.assertEqual(trace["final_message"], "Final output before exit")
 
+    def test_exited_child_drains_delayed_result(self):
+        job = dict(effort="low", mode="write", cwd=str(self.workdir), prompt="DELAYED_RESULT")
+        trace = {"events": []}
+        observed_exit = threading.Event()
+        poll = subprocess.Popen.poll
+        read_stdout = claude_worker._read_stdout
+
+        def observe_poll(child):
+            code = poll(child)
+            if code == 0:
+                observed_exit.set()
+            return code
+
+        def delayed_reader(stream):
+            for line in read_stdout(stream):
+                if json.loads(line).get("type") == "result":
+                    if not observed_exit.wait(timeout=4):
+                        return
+                    time.sleep(0.2)
+                yield line
+
+        with patch.object(routing, "executable", return_value=str(self.fake_claude)), \
+                patch.object(claude_worker.dsh_control, "command", side_effect=lambda args, flag: args), \
+                patch.object(subprocess.Popen, "poll", observe_poll), \
+                patch.object(claude_worker, "_read_stdout", delayed_reader), \
+                patch.object(dispatch_worker, "save"), patch.object(dispatch_worker, "publish_session"), \
+                tempfile.TemporaryFile() as diagnostics:
+            self.assertEqual(claude_worker.run_claude(job, trace, diagnostics, None, dispatch_worker), "completed")
+        self.assertTrue(observed_exit.is_set())
+        self.assertEqual(trace["final_message"], "Delayed final output\nSecond line")
+
+    def test_ask_user_question_clears_only_after_successful_tool_result(self):
+        ask = {"type": "tool_use", "id": "ask-1", "name": "AskUserQuestion",
+               "input": {"questions": [{"question": "请选择方案？"}]}}
+        final = {"type": "result", "subtype": "success", "result": "请选择哪种方案？\n1. A\n2. B"}
+        for failed in (False, True):
+            with self.subTest(failed=failed):
+                trace = {"events": []}
+                claude_worker.project_claude_event(trace, {"type": "assistant", "message": {"content": [ask]}}, 100)
+                self.assertEqual(trace["_claude_question_call_id"], "ask-1")
+                self.assertEqual(trace["_claude_questions"][0]["question"], "请选择方案？")
+                result = {"type": "tool_result", "tool_use_id": "ask-1", "is_error": failed}
+                claude_worker.project_claude_event(trace, {"type": "user", "message": {"content": [result]}}, 200)
+                claude_worker.project_claude_event(trace, final, 300,
+                                                   capture_final=dispatch_worker.capture_final_question)
+                if failed:
+                    self.assertEqual(trace["_claude_question_call_id"], "ask-1")
+                    self.assertEqual(trace["_claude_questions"][0]["question"], "请选择方案？")
+                    self.assertNotIn("_text_question", trace)
+                else:
+                    self.assertNotIn("_claude_question_call_id", trace)
+                    self.assertNotIn("_claude_questions", trace)
+                    self.assertEqual(trace["_text_question"]["question"], "请选择哪种方案？")
+
     def test_ask_user_question_records_one_form_for_continuation(self):
         row = self._dispatch("ASK_STRUCTURED")
         self.assertEqual(row["status"], "completed")
-        self.assertNotIn("_claude_questions", json.loads(row["trace"]))
+        trace = json.loads(row["trace"])
+        self.assertNotIn("_claude_questions", trace)
+        self.assertNotIn("_claude_question_call_id", trace)
         with routing.connection() as db:
             question, = db.execute("SELECT * FROM questions WHERE dispatch_id='job'").fetchall()
             self.assertEqual((question["kind"], question["source"], question["source_event_key"],
@@ -519,23 +629,52 @@ class ClaudeUnitTests(unittest.TestCase):
             self.assertEqual((item["question"], item["header"], item["multiSelect"]), ("请选择哪种方案？", "方案", True))
             self.assertEqual(item["options"], [{"label": "A", "description": "第一种"}, {"label": "B", "description": ""}])
 
+    def test_panel_http_continue_forwards_claude_model(self):
+        self.assertEqual(self._dispatch("Write hello.txt")["status"], "completed")
+        model = "claude-sonnet-4-5@20250929"
+
+        class Quiet(dashboard_server.DashboardHandler):
+            def log_message(self, *args):
+                pass
+
+        with dashboard_server.ThreadingHTTPServer(("127.0.0.1", 0), Quiet) as server:
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            conn = HTTPConnection("127.0.0.1", server.server_port, timeout=8)
+            try:
+                headers = {"Origin": f"http://127.0.0.1:{server.server_port}",
+                           "Content-Type": "application/json", "X-Monitor-Action": "continue"}
+                body = dict(parent_dispatch_id="job", dispatch_id="continued", reply="Continue", claude_model=model)
+                conn.request("POST", "/api/dispatch/continue", json.dumps(body), headers)
+                response = conn.getresponse()
+                result = json.load(response)
+                self.assertEqual(response.status, 200, result)
+                self.assertEqual(result["dispatch_receipt"]["origin"], "panel")
+                row = self._wait_job("continued")
+                self.assertEqual(row["status"], "completed")
+                self.assertEqual(row["requested_claude_model"], model)
+            finally:
+                conn.close()
+                server.shutdown()
+                thread.join()
+
     def test_end_to_end_dispatch_resume_question_cancel_and_delete(self):
         args_log = self.root / "args.json"
         with patch.dict(os.environ, {"FAKE_CLAUDE_ARGS_LOG": str(args_log), "FAKE_CLAUDE_SID": "claude-sess-e2e"}):
             with patch.object(routing, "executable", side_effect=lambda k: str(self.fake_claude) if k == "claude" else None):
                 receipt = routing.prepare("conv-1", "disp-1", "Write hello.txt", str(self.workdir), "write", "max",
-                                          claude_model=" request-model ")
+                                          claude_model=" claude-opus-4-6[1m] ")
                 self.assertEqual(receipt["executor"], "claude")
                 self.assertEqual(receipt["status"], "running")
 
             row = self._wait_job("disp-1")
             self.assertEqual(row["status"], "completed")
-            self.assertEqual(row["requested_claude_model"], "request-model")
+            self.assertEqual(row["requested_claude_model"], "claude-opus-4-6[1m]")
             logged = json.loads(args_log.read_text(encoding="utf-8"))
             self.assertFalse(logged["claudecode_present"])
             self.assertIn("--effort", logged["args"])
             self.assertIn("max", logged["args"])
-            self.assertEqual(logged["args"][logged["args"].index("--model") + 1], "request-model")
+            self.assertEqual(logged["args"][logged["args"].index("--model") + 1], "claude-opus-4-6[1m]")
             self.assertIn("bypassPermissions", logged["args"])
             self.assertTrue((self.workdir / "hello.txt").is_file())
 

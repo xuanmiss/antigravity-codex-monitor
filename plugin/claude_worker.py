@@ -90,9 +90,37 @@ def _snapshot_existing(file_path, workdir):
     if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_SNAPSHOT_BYTES:
         return True, False, ""
     try:
-        return True, True, candidate.read_text(encoding="utf-8", errors="replace")
+        with candidate.open("rb") as stream:
+            data = stream.read(MAX_SNAPSHOT_BYTES + 1)
     except OSError:
         return True, False, ""
+    if len(data) > MAX_SNAPSHOT_BYTES:
+        return True, False, ""
+    return True, True, data.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _snapshot_notebook_cell(notebook_path, cell_id, workdir):
+    if not isinstance(cell_id, str) or not cell_id:
+        return None
+    _, readable, contents = _snapshot_existing(notebook_path, workdir)
+    if not readable:
+        return None
+    try:
+        notebook = json.loads(contents)
+    except (ValueError, RecursionError):
+        return None
+    cells = notebook.get("cells") if isinstance(notebook, dict) else None
+    if not isinstance(cells, list):
+        return None
+    for cell in cells:
+        if isinstance(cell, dict) and cell.get("id") == cell_id:
+            source = cell.get("source")
+            if isinstance(source, str):
+                return source
+            if isinstance(source, list) and all(isinstance(line, str) for line in source):
+                return "".join(source)
+            return None
+    return None
 
 
 def _build_file_change(pending, workdir):
@@ -120,7 +148,12 @@ def _build_file_change(pending, workdir):
             diff = dsh_file_changes.diff_text(before, after)
     elif tool == "NotebookEdit":
         kind = "update"
-        diff = dsh_file_changes.diff_text(args.get("old_source") or "", args.get("new_source"))
+        edit_mode = args.get("edit_mode") or "replace"
+        before = pending.get("before")
+        if before is None:
+            before = args.get("old_source")
+        after = "" if edit_mode == "delete" else args.get("new_source") or ""
+        diff = dsh_file_changes.diff_text("" if edit_mode == "insert" else before or "", after)
     else:
         return []
     if len(diff) > MAX_DIFF_CHARS:
@@ -213,6 +246,7 @@ def project_claude_event(trace, record, stamp, *, detect_final=True, edit_event=
                 args = block.get("input") if isinstance(block.get("input"), dict) else {}
                 if is_top and name == "AskUserQuestion" and (questions := _question_items(args.get("questions"))):
                     trace["_claude_questions"] = questions
+                    trace["_claude_question_call_id"] = call_id
                     trace.pop("_text_question", None)
                     changed = True
                 if not call_id:
@@ -223,6 +257,9 @@ def project_claude_event(trace, record, stamp, *, detect_final=True, edit_event=
                     if name == "Write":
                         existed, readable, before = _snapshot_existing(args.get("file_path"), trace.get("workdir"))
                         pending.update(existed=existed, readable=readable, before=before)
+                    elif name == "NotebookEdit":
+                        pending["before"] = _snapshot_notebook_cell(
+                            args.get("notebook_path"), args.get("cell_id"), trace.get("workdir"))
                     trace.setdefault("pending_files", {})[call_id] = pending
                 trace["events"].append({
                     "kind": "command", "call_id": call_id, "tool": name,
@@ -258,6 +295,9 @@ def project_claude_event(trace, record, stamp, *, detect_final=True, edit_event=
             raw_output = _tool_result_text(block.get("content"))
             output = raw_output[:MAX_OUTPUT_CHARS] + ("\n... (truncated)" if len(raw_output) > MAX_OUTPUT_CHARS else "")
             failed = bool(block.get("is_error"))
+            if not failed and call_id == trace.get("_claude_question_call_id"):
+                trace.pop("_claude_questions", None)
+                trace.pop("_claude_question_call_id", None)
             match.update(
                 output=output,
                 exit_code=1 if failed else 0,
@@ -354,14 +394,15 @@ def run_claude(job, trace, diagnostics, control, worker_mod):
             timed_out = False
             published_session = False
             init_seen = False
-            exit_drain_at = None
-            drain_remaining = None
+            exited_at = None
+            last_output_at = None
+            stdout_finished = False
+            question_call_id = None
             while True:
                 now = time.monotonic()
-                if exit_drain_at is None and child.poll() is not None:
-                    # Give the reader a short interval to enqueue the last output.
-                    exit_drain_at = now + 0.12
-                if exit_drain_at is None and now >= deadline:
+                if exited_at is None and child.poll() is not None:
+                    exited_at = last_output_at = now
+                if exited_at is None and now >= deadline:
                     dsh_control.stop_tree(child)
                     trace["events"].append({"kind": "commentary", "ts": "", "text": f"Claude Code 运行超过 {timeout:g} 秒，已中止。"})
                     timed_out = True
@@ -372,22 +413,27 @@ def run_claude(job, trace, diagnostics, control, worker_mod):
                         cancelled = True
                         dsh_control.stop_tree(child)
                         break
-                if exit_drain_at is not None and now >= exit_drain_at and drain_remaining is None:
-                    # Bound the drain even if a descendant keeps writing.
-                    drain_remaining = lines.qsize()
-                if drain_remaining == 0:
-                    break
-                wait_s = min(0.12, deadline - now) if exit_drain_at is None else 0.12
+                if exited_at is None:
+                    wait_s = min(0.12, deadline - now)
+                else:
+                    # A descendant can hold the pipe open or keep writing after the CLI exits.
+                    if stdout_finished or time.monotonic() - exited_at >= 2.0:
+                        break
+                    wait_s = min(0.12, exited_at + 2.0 - now)
                 try:
                     line = lines.get(timeout=wait_s)
                 except queue.Empty:
-                    continue
-                if drain_remaining is not None:
-                    drain_remaining -= 1
-                if line is None:
-                    if exit_drain_at is not None:
+                    now = time.monotonic()
+                    if exited_at is not None and (trace.get("reason") is not None
+                            or now - last_output_at >= 0.5 or now - exited_at >= 2.0):
                         break
                     continue
+                if line is None:
+                    stdout_finished = True
+                    if exited_at is not None:
+                        break
+                    continue
+                last_output_at = time.monotonic()
                 if not line.lstrip().startswith("{"):
                     continue
                 try:
@@ -413,19 +459,26 @@ def run_claude(job, trace, diagnostics, control, worker_mod):
                         if not published_session:
                             worker_mod.publish_session(job, trace, session)
                             published_session = True
-                if project_claude_event(
-                    trace,
-                    record,
-                    routing.now_ms(),
-                    edit_event=worker_mod.edit_event,
-                    capture_final=worker_mod.capture_final_question,
-                ):
+                # Keep the call ID available to the projector and out of saved traces.
+                if question_call_id is not None:
+                    trace["_claude_question_call_id"] = question_call_id
+                try:
+                    changed = project_claude_event(
+                        trace,
+                        record,
+                        routing.now_ms(),
+                        edit_event=worker_mod.edit_event,
+                        capture_final=worker_mod.capture_final_question,
+                    )
+                finally:
+                    question_call_id = trace.pop("_claude_question_call_id", None)
+                if changed:
                     if record.get("type") in ("assistant", "result") and not trace.get("prompt_received"):
                         trace.update(prompt_received=True, _ack_forwarded=True)
                     worker_mod.save(job, trace)
             code = child.wait()
+            questions = trace.pop("_claude_questions", None)
             if job.get("attempt_id"):
-                questions = trace.pop("_claude_questions", None)
                 question = trace.pop("_text_question", None)
                 if questions:
                     routing.record_question(

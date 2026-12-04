@@ -329,6 +329,8 @@ def claude_command(path, *, allow_custom=False):
         for script in (entry, package / "cli.js", package / "cli-wrapper.cjs"):
             if script.suffix.lower() != ".exe" and script.is_file() and (node := _windows_node(shim)):
                 return [str(node), str(script)]
+    if allow_custom or absolute(os.environ.get("ANTIGRAVITY_MONITOR_CLAUDE_PATH")) == shim:
+        return [str(shim)]
     raise ValueError("找不到与 npm Claude Code 配套的安全启动程序")
 
 

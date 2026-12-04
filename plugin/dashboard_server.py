@@ -1349,7 +1349,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     raise ValueError("当前对话找不到该父派单")
                 receipt = routing.continue_dispatch(owner[0], parent, data.get("dispatch_id"), data.get("reply"),
                     expected_parent_revision=data.get("expected_parent_revision", ""), origin="panel",
-                    effort=data.get("effort"), codex_speed=data.get("codex_speed"), codex_model=data.get("codex_model"))
+                    effort=data.get("effort"), codex_speed=data.get("codex_speed"),
+                    codex_model=data.get("codex_model"), claude_model=data.get("claude_model"))
                 result = {"dispatch_receipt": receipt, "requested": True}
             elif action == "stop":
                 result = stop_dispatch(data.get("dispatch_id"), data.get("run_token"), "")

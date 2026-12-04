@@ -378,6 +378,16 @@ def normalize_model(value):
     return value
 
 
+def normalize_claude_model(value):
+    if value is None or isinstance(value, str) and not value.strip():
+        return None
+    if isinstance(value, str):
+        value = value.strip(" ")
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/@\[\]-]{0,127}", value):
+        raise ValueError("Claude 模型 ID 须为 1–128 个字符，以英文字母或数字开头，仅支持字母、数字和 ._:/@[]-")
+    return value
+
+
 def model_policy(db):
     if POLICY_ENV in os.environ:
         return "allow_override" if os.environ[POLICY_ENV] == "allow_override" else "inherit_only"
@@ -564,7 +574,7 @@ def _continue_dispatch_in_tx(db, conversation, parent_dispatch_id, dispatch_id, 
     if codex_speed is not None and codex_speed not in CODEX_SPEEDS:
         raise ValueError("无效的 Codex 速度")
     codex_model = normalize_model(codex_model)
-    claude_model = normalize_model(claude_model)
+    claude_model = normalize_claude_model(claude_model)
     parent = db.execute("SELECT * FROM jobs WHERE id=? AND conversation=?",
                         (parent_dispatch_id, conversation)).fetchone()
     if not parent:
@@ -991,7 +1001,7 @@ def prepare(conversation, job_id, prompt, cwd, mode="write", effort="medium", re
     identity(conversation)
     identity(job_id)
     codex_model = normalize_model(codex_model)
-    claude_model = normalize_model(claude_model)
+    claude_model = normalize_claude_model(claude_model)
     if codex_speed is not None and codex_speed not in CODEX_SPEEDS:
         raise ValueError("无效的 Codex 速度")
     if resume:
