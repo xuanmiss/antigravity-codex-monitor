@@ -806,6 +806,66 @@ assert.equal(context.latestTaskActivity(validState.sessions[0]).text, '等待 Cl
 '''
         subprocess.run([shutil.which("node"), "-e", script], cwd=ROOT / "ui-src", check=True, timeout=15)
 
+    def test_v250_fork_v14_database_readonly_verify_and_migration(self):
+        db_path = routing.database()
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        with sqlite3.connect(db_path) as db:
+            db.execute("CREATE TABLE routes (conversation TEXT PRIMARY KEY, executor TEXT NOT NULL)")
+            db.execute("""CREATE TABLE jobs (
+                id TEXT PRIMARY KEY, conversation TEXT NOT NULL, prompt TEXT NOT NULL, cwd TEXT NOT NULL,
+                mode TEXT NOT NULL, effort TEXT NOT NULL, resume TEXT NOT NULL, executor TEXT, status TEXT NOT NULL,
+                created INTEGER NOT NULL, started INTEGER, updated INTEGER NOT NULL, trace TEXT NOT NULL DEFAULT '{}',
+                codex_speed TEXT NOT NULL DEFAULT 'inherit', requested_speed TEXT,
+                requested_codex_model TEXT, launch_codex_model TEXT, codex_model_source TEXT,
+                attempt_id TEXT, ended_ms INTEGER, cancel_requested INTEGER NOT NULL DEFAULT 0,
+                parent_dispatch_id TEXT, origin TEXT NOT NULL DEFAULT 'agent', panel_notified INTEGER NOT NULL DEFAULT 1,
+                native_session_id TEXT, native_turn_id TEXT, native_rollout_path TEXT, transport_kind TEXT,
+                interaction_revision INTEGER NOT NULL DEFAULT 0, requested_claude_model TEXT,
+                requested_executor TEXT NOT NULL DEFAULT '')""")
+            db.execute("CREATE TABLE job_events (job_id TEXT NOT NULL, seq INTEGER NOT NULL, event TEXT NOT NULL, PRIMARY KEY(job_id,seq))")
+            db.execute("CREATE TABLE model_policy (id INTEGER PRIMARY KEY CHECK(id=1), policy TEXT NOT NULL, model TEXT)")
+            db.execute("CREATE TABLE next_codex_speed (conversation TEXT PRIMARY KEY, speed TEXT NOT NULL)")
+            db.execute("""CREATE TABLE resource_leases (
+                resource_key TEXT NOT NULL, dispatch_id TEXT NOT NULL, attempt_id TEXT,
+                conversation TEXT NOT NULL, kind TEXT NOT NULL, access_mode TEXT NOT NULL,
+                resource_path TEXT NOT NULL, acquired INTEGER NOT NULL, PRIMARY KEY(resource_key,dispatch_id))""")
+            db.execute("CREATE TABLE dispatch_inputs (id TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE, speed TEXT, effort TEXT)")
+            db.execute("""CREATE TABLE questions (
+                question_id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL, dispatch_id TEXT NOT NULL,
+                attempt_id TEXT NOT NULL, source_tool TEXT NOT NULL, header TEXT, prompt TEXT NOT NULL,
+                options TEXT NOT NULL DEFAULT '[]', multi_select INTEGER NOT NULL DEFAULT 0,
+                state TEXT NOT NULL, created_ms INTEGER NOT NULL, updated_ms INTEGER NOT NULL)""")
+            db.execute("""CREATE TABLE question_replies (
+                reply_id TEXT PRIMARY KEY, question_id TEXT NOT NULL, conversation_id TEXT NOT NULL,
+                dispatch_id TEXT NOT NULL, answers TEXT NOT NULL, state TEXT NOT NULL,
+                child_dispatch_id TEXT, error_message TEXT, created_ms INTEGER NOT NULL, updated_ms INTEGER NOT NULL)""")
+            db.execute("""CREATE TABLE question_notifications (
+                question_id TEXT NOT NULL, channel TEXT NOT NULL, attempt_id TEXT NOT NULL, state TEXT NOT NULL,
+                updated_ms INTEGER NOT NULL, PRIMARY KEY(question_id,channel,attempt_id))""")
+            db.execute("CREATE TABLE queued_answers (reply_id TEXT PRIMARY KEY, wait_for TEXT NOT NULL)")
+            db.execute("CREATE TABLE deleting_sessions (executor TEXT, native TEXT, revision TEXT NOT NULL, PRIMARY KEY(executor,native))")
+            db.execute("INSERT INTO routes VALUES ('fork-chat', 'claude')")
+            db.execute("INSERT INTO model_policy VALUES (1, 'allow_override', 'gpt-5.4')")
+            db.execute("""INSERT INTO jobs (id,conversation,prompt,cwd,mode,effort,resume,executor,status,created,started,updated,trace)
+                VALUES ('fork-job-1','fork-chat','hi','','write','medium','','claude','completed',1,1,2,'{}')""")
+            db.execute("PRAGMA user_version=14")
+
+        with patch.dict(os.environ, {"ANTIGRAVITY_MONITOR_VERIFY_READ_ONLY": "1"}):
+            ctx = routing.context_state("fork-chat")
+            self.assertEqual(ctx["route_executor"], "claude")
+            self.assertEqual(ctx["codex_model_policy"], "allow_override")
+            self.assertEqual(ctx["default_codex_model"], "gpt-5.4")
+            with sqlite3.connect(db_path) as db:
+                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 14)
+
+        with routing.connection(True) as db:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], routing.SCHEMA_VERSION)
+            tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            for expected in ("next_codex_effort", "conversation_settings", "dsh_settings",
+                             "dsh_launch_settings", "new_chat_model_settings", "dispatch_steers", "handoff_links"):
+                self.assertIn(expected, tables)
+            self.assertEqual(db.execute("SELECT count(*) FROM jobs WHERE id='fork-job-1'").fetchone()[0], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

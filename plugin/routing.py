@@ -139,6 +139,12 @@ def _ensure_worktree_tables(db):
         updated_ms INTEGER NOT NULL, detail TEXT NOT NULL DEFAULT '{}')""")
 
 
+def _has_table(db, name):
+    return db is not None and bool(
+        db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone()
+    )
+
+
 def _ensure_schema(db):
     _ensure_worktree_tables(db)
     if db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION:
@@ -217,12 +223,15 @@ def _ensure_schema(db):
         db.execute("""CREATE TABLE IF NOT EXISTS deleting_sessions (executor TEXT, native TEXT,
             revision TEXT NOT NULL, PRIMARY KEY(executor,native))""")
         db.execute("PRAGMA user_version=10")
-    if db.execute("PRAGMA user_version").fetchone()[0] < 11:
+    uv11 = db.execute("PRAGMA user_version").fetchone()[0]
+    if uv11 < 11 or not _has_table(db, "next_codex_effort"):
         if "effort" not in {row["name"] for row in db.execute("PRAGMA table_info(dispatch_inputs)")}:
             db.execute("ALTER TABLE dispatch_inputs ADD COLUMN effort TEXT")
         db.execute("CREATE TABLE IF NOT EXISTS next_codex_effort (conversation TEXT PRIMARY KEY, effort TEXT NOT NULL)")
-        db.execute("PRAGMA user_version=11")
-    if db.execute("PRAGMA user_version").fetchone()[0] < 12:
+        if uv11 < 11:
+            db.execute("PRAGMA user_version=11")
+    uv12 = db.execute("PRAGMA user_version").fetchone()[0]
+    if uv12 < 12 or not _has_table(db, "conversation_settings"):
         db.execute("""CREATE TABLE IF NOT EXISTS conversation_settings (
             conversation TEXT PRIMARY KEY, policy TEXT NOT NULL DEFAULT 'inherit_only',
             model TEXT, effort TEXT, speed TEXT NOT NULL DEFAULT 'inherit')""")
@@ -234,14 +243,18 @@ def _ensure_schema(db):
             LEFT JOIN model_policy p ON p.id=1 LEFT JOIN next_codex_effort e USING(conversation)
             LEFT JOIN next_codex_speed s USING(conversation)
             WHERE p.id IS NOT NULL OR e.effort IS NOT NULL OR s.speed IS NOT NULL""")
-        db.execute("PRAGMA user_version=12")
-    if db.execute("PRAGMA user_version").fetchone()[0] < 13:
+        if uv12 < 12:
+            db.execute("PRAGMA user_version=12")
+    uv13 = db.execute("PRAGMA user_version").fetchone()[0]
+    if uv13 < 13 or not _has_table(db, "dsh_settings") or not _has_table(db, "dsh_launch_settings"):
         db.execute("""CREATE TABLE IF NOT EXISTS dsh_settings (conversation TEXT PRIMARY KEY,
             policy TEXT NOT NULL DEFAULT 'inherit_only', model TEXT, effort TEXT)""")
         db.execute("""CREATE TABLE IF NOT EXISTS dsh_launch_settings (id TEXT PRIMARY KEY REFERENCES jobs(id)
             ON DELETE CASCADE, model TEXT, effort TEXT)""")
-        db.execute("PRAGMA user_version=13")
-    if db.execute("PRAGMA user_version").fetchone()[0] < 14:
+        if uv13 < 13:
+            db.execute("PRAGMA user_version=13")
+    uv14 = db.execute("PRAGMA user_version").fetchone()[0]
+    if uv14 < 14 or not _has_table(db, "new_chat_model_settings"):
         db.execute("""CREATE TABLE IF NOT EXISTS new_chat_model_settings (
             executor TEXT PRIMARY KEY, policy TEXT NOT NULL DEFAULT 'inherit_only', model TEXT, effort TEXT)""")
         # Preserve the previous implicit defaults for chats already known to the ledger.
@@ -249,7 +262,8 @@ def _ensure_schema(db):
             db.execute(f"""INSERT OR IGNORE INTO {table}(conversation)
                 SELECT conversation FROM jobs UNION SELECT conversation FROM routes
                 UNION SELECT conversation FROM conversation_settings UNION SELECT conversation FROM dsh_settings""")
-        db.execute("PRAGMA user_version=14")
+        if uv14 < 14:
+            db.execute("PRAGMA user_version=14")
     if db.execute("PRAGMA user_version").fetchone()[0] < 15:
         columns = {row["name"] for row in db.execute("PRAGMA table_info(jobs)")}
         for name, kind in (("requested_dsh_model", "TEXT"), ("requested_dsh_allow_subagents", "INTEGER"), ("cancel_reason", "TEXT")):
@@ -549,7 +563,7 @@ def snapshot_model_settings(db, conversation):
 
 
 def dsh_conversation_settings(db, conversation):
-    if db is None:
+    if db is None or not _has_table(db, "dsh_settings"):
         return "inherit_only", None, None, 1
     version = db.execute("PRAGMA user_version").fetchone()[0]
     cols = "policy,model,effort,allow_subagents" if version >= 15 else "policy,model,effort,1"
@@ -1870,12 +1884,15 @@ def context_state(conversation):
     with connection() as db:
         route = saved_executor(db, conversation) if conversation else None
         version = db.execute("PRAGMA user_version").fetchone()[0] if db is not None else 0
-        policy, default_model, next_effort, next_speed = conversation_settings(db if version >= 12 else None, conversation)
+        has_conv = version >= 12 and _has_table(db, "conversation_settings")
+        has_dsh = version >= 13 and _has_table(db, "dsh_settings")
+        has_new_chat = version >= 14 and _has_table(db, "new_chat_model_settings")
+        policy, default_model, next_effort, next_speed = conversation_settings(db if has_conv else None, conversation)
         dsh_cols = "policy,model,effort,allow_subagents" if version >= 15 else "policy,model,effort,1"
         dsh = db.execute(f"SELECT {dsh_cols} FROM dsh_settings WHERE conversation=?",
-                         (conversation,)).fetchone() if version >= 13 else None
+                         (conversation,)).fetchone() if has_dsh else None
         dsh_policy, dsh_model, dsh_effort, dsh_allow_subagents = dsh or ("inherit_only", None, None, 1)
-        if version >= 14:
+        if has_new_chat and has_conv and has_dsh:
             # No settings row yet: preview exactly what the first dispatch will snapshot.
             allow_col = ",allow_subagents" if version >= 15 else ",1"
             presets = db.execute(f"""SELECT executor,policy,model,effort{allow_col} FROM new_chat_model_settings
@@ -1891,19 +1908,19 @@ def context_state(conversation):
                     dsh_policy, dsh_model, dsh_effort, dsh_allow_subagents = preset_policy, model, effort, allow_sub
         if conversation and db is not None:
             # A read-only open must also work before the first write migrates an older database.
-            if version == 11:
+            if not has_conv and _has_table(db, "next_codex_effort"):
                 choice = db.execute("SELECT effort FROM next_codex_effort WHERE conversation=?", (conversation,)).fetchone()
                 next_effort = choice[0] if choice else None
             speed_field = "NULL"
             if version >= 1:
-                if version < 12:
+                if not has_conv and _has_table(db, "next_codex_speed"):
                     queued = db.execute("SELECT speed FROM next_codex_speed WHERE conversation=?", (conversation,)).fetchone()
                     next_speed = queued[0] if queued else "inherit"
                 speed_field = "requested_speed"
             model_field = "NULL"
             if version >= 3:
                 model_field = "requested_codex_model"
-                if version < 12 and (next_effort or next_speed != "inherit" or db.execute(
+                if not has_conv and _has_table(db, "model_policy") and (next_effort or next_speed != "inherit" or db.execute(
                         "SELECT 1 FROM jobs WHERE conversation=? UNION ALL SELECT 1 FROM routes WHERE conversation=? LIMIT 1",
                         (conversation, conversation)).fetchone()):
                     model_column = "model" if version >= 4 else "NULL"
