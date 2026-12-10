@@ -1,6 +1,6 @@
 ---
 name: codex-worker
-description: Delegate and monitor scoped Antigravity tasks with Codex or DeepSeek Harness, or change the executor for this conversation.
+description: Delegate and monitor scoped Antigravity tasks with Codex, DeepSeek Harness or Claude, or change the executor for this conversation.
 ---
 
 # Monitored dispatch
@@ -9,9 +9,13 @@ Call `open_codex_monitor` for each delegated task. Pass a new unique ASCII dispa
 
 For parallel Codex edits from one or several Antigravity chats, submit each independent task immediately as a fresh write dispatch in its requesting chat. Give it a unique dispatch ID, the original project or module directory, and a distinct file scope. Leave the resume ID empty. In a Git project, overlapping writes get separate worktrees. In an ordinary folder, workers edit the files in place and see each other's changes. Assign different files or modules to concurrent workers. Follow each receipt and verify the results in the recorded directories. To continue a specific task, use its parent dispatch ID.
 
-A user-requested new round or rerun gets a fresh dispatch_id, even for the same prompt or files after a panel switch. Only retry delivery of the original request with its original ID. Report the actual executor and status from dispatch_receipt. If replayed is true and the user asked for a new run, submit that run once with a fresh ID and leave resume_session_id empty when changing executors.
+A user-requested new round or rerun gets a fresh dispatch_id, even for the same prompt or files after a panel switch. Only retry delivery of the original request with its original ID and the same executor parameter. Report the actual executor and status from dispatch_receipt. If replayed is true and the user asked for a new run, submit that run once with a fresh ID and leave resume_session_id empty when changing executors.
+
+Pass `executor` (`codex`, `dsh`, or `claude`) to select the executor for one dispatch without changing the conversation's saved route. Model and speed arguments must match that executor. Concurrent write dispatches in a Git project get separate worktrees automatically, including writes from different executors; assign independent file scopes and leave the resume ID empty.
 
 To reply to a finished dispatch, call `continue_monitor_dispatch` with its `parent_dispatch_id`, the current `conversation_id`, a fresh child `dispatch_id`, and `reply`. Multiple replies on the same dispatch or session are supported—if you keep referencing the original parent dispatch after earlier child rounds have finished, Monitor advances cleanly to the latest terminal round in the same lineage, and failed/timed-out child rounds preserve their native session and workdir for immediate retry or model switching (`dsh_model` / `dsh_allow_subagents`). This reuses the parent's executor and workdir. The receipt's `native_session_id` and `resume_session_id` contain the same confirmed native ID once available, including the new ID after a DSH handoff. A panel-reply hook notice identifies an already submitted child. Follow that child using its named receipt.
+
+To hand a finished dispatch to another executor for read-only review, call `handoff_monitor_dispatch` with the source `dispatch_id` as `source_dispatch_id`, the current `conversation_id`, `target_executor` (`codex`, `dsh`, or `claude`), and an optional `instruction`. The source must be completed, aborted, or failed; pass `expected_source_revision` from `get_dispatch_status` or the panel to reject a stale snapshot. The new dispatch runs in `read-only` mode in the source physical workdir, does not change the conversation's executor route, and frames Git status plus the source worker's final message as untrusted data. Reuse `dispatch_id` only to retry the same handoff. Follow the returned receipt like any other dispatch.
 
 To intervene mid-turn while a Codex or DSH dispatch is running, call `steer_monitor_dispatch` with `dispatch_id`, `conversation_id`, and `message` (optional `delivery_mode="steer"` or `"followup"`, `fallback="continue"` or `"fail"`). To stop a running or pending dispatch in the current conversation, call `cancel_monitor_dispatch` with `dispatch_id`, `conversation_id`, and optional `reason`.
 

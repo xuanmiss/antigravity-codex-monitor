@@ -67,7 +67,8 @@ mcp = _MCPServer(
         "Monitor dispatches local Codex, DSH and Claude tasks from Antigravity and reports their progress. "
         "Use the current Antigravity conversation_id for scoped calls. Open the panel or submit a task "
         "with open_codex_monitor, then use continue_monitor_dispatch for a finished turn, "
-        "steer_monitor_dispatch for a running turn, reply_to_monitor_question for a pending question, "
+        "steer_monitor_dispatch for a running turn, handoff_monitor_dispatch for a read-only review on another "
+        "executor, reply_to_monitor_question for a pending question, "
         "or cancel_monitor_dispatch to stop the task. Use get_dispatch_status for a manual progress check. "
         "Tools marked _meta.ui.visibility=[\"app\"] are internal panel-UI actions and are not meant for LLM calls."
     ),
@@ -143,7 +144,9 @@ def _state_error(exc):
         "mechanical tasks, medium for routine tasks, high for difficult work, xhigh for critical algorithms or "
         "concurrency. Use max or ultra only when supported by the model. "
         "Supply an exact model ID only when authorized and overrides are enabled. Optional claude_model sets the "
-        "exact Claude Code model for this dispatch only. Pass followup_mode with "
+        "exact Claude Code model for this dispatch only. Optional executor (codex, dsh or claude) selects the "
+        "executor for this dispatch only; when omitted, the conversation route or sole detected executor applies. "
+        "Pass followup_mode with "
         "dispatch_id and no prompt to switch an existing dispatch. Follow the receipt and codex-worker skill: "
         "event uses the Monitor sidecar, timer uses a host one-shot schedule."
     ),
@@ -181,6 +184,9 @@ def open_codex_monitor(
     dsh_allow_subagents: Annotated[
         bool | None, Field(description="DSH subagent permission for this dispatch. Null uses the saved setting.")
     ] = None,
+    executor: Annotated[
+        str | None, Field(description="Optional executor for this dispatch only (codex, dsh, or claude). Null uses the conversation route.")
+    ] = None,
 ) -> CallToolResult:
     if followup_mode not in ("", "auto", "timer", "event"):
         return _state_error(ValueError("followup_mode must be auto, timer or event"))
@@ -189,7 +195,7 @@ def open_codex_monitor(
                                                      effort, resume_session_id, codex_speed, codex_model,
                                                      followup_mode=followup_mode, dsh_model=dsh_model,
                                                      dsh_allow_subagents=dsh_allow_subagents,
-                                                     claude_model=claude_model),
+                                                     claude_model=claude_model, executor=executor),
                              conversation_id, cwd=cwd, followup_mode=event_followup.requested_mode(followup_mode))
     if followup_mode:
         try:
@@ -302,6 +308,56 @@ def steer_monitor_dispatch(
         return CallToolResult(content=[TextContent(type="text", text=str(exc))],
                               structuredContent={"error": str(exc), "code": getattr(exc, "code", "steer_failed")},
                               isError=True)
+
+
+HANDOFF_TOOL = "handoff_monitor_dispatch"
+if len("mcp_antigravity-codex-monitor_monitor_" + HANDOFF_TOOL) > 64:
+    raise ValueError("Monitor handoff tool exceeds the host name limit")
+
+
+@mcp.tool(
+    name=HANDOFF_TOOL,
+    title="转交只读评审 / Handoff review",
+    description=(
+        "Hand a finished dispatch's bounded terminal snapshot to a fresh read-only review on another executor. "
+        "Reuses the source physical workdir, leaves the conversation route unchanged, and frames Git state plus "
+        "worker output as data. Reuse dispatch_id only to retry the same handoff. The source must be completed, "
+        "aborted or failed; pass expected_source_revision to reject a stale snapshot."
+    ),
+    meta={"ui": {"visibility": ["model", "app"]}},
+    annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
+)
+def handoff_monitor_dispatch(
+    source_dispatch_id: Annotated[
+        str, Field(description="Finished dispatch ID whose terminal snapshot should be reviewed.")
+    ],
+    target_executor: Annotated[
+        str, Field(description="Executor for the read-only review: codex, dsh or claude.")
+    ],
+    instruction: Annotated[
+        str, Field(description="Optional review focus supplied by the user. Passed to the reviewer as data.")
+    ] = "",
+    dispatch_id: Annotated[
+        str, Field(description="Child dispatch ID to reuse for retries of this handoff. Empty generates a new ID.")
+    ] = "",
+    conversation_id: Annotated[
+        str, Field(description="Current Antigravity conversation ID that scopes this call.")
+    ] = "",
+    expected_source_revision: Annotated[
+        str, Field(description="Source revision from the panel. Empty skips the stale-revision check.")
+    ] = "",
+    followup_mode: Annotated[
+        str, Field(description="Follow-up delivery: auto, timer, or event. Empty uses automatic delivery.")
+    ] = "",
+) -> CallToolResult:
+    if followup_mode not in ("", "auto", "timer", "event"):
+        return _state_error(ValueError("followup_mode must be auto, timer or event"))
+    child = dispatch_id or uuid.uuid4().hex
+    return _route_result(lambda: routing.handoff_monitor_dispatch(
+        source_dispatch_id, target_executor, instruction, dispatch_id=child,
+        conversation_id=conversation_id, expected_source_revision=expected_source_revision,
+        followup_mode=followup_mode), conversation_id, focus_dispatch_id=child,
+        followup_mode=event_followup.requested_mode(followup_mode))
 
 
 QUESTION_REPLY_TOOL = "reply_to_monitor_question"

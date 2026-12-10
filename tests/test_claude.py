@@ -496,7 +496,7 @@ class ClaudeUnitTests(unittest.TestCase):
             db.execute("PRAGMA user_version=15")
             db.execute(insert.format(column="requested_codex_model"), ("legacy", "codex", "gpt-5"))
         with routing.connection(True) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 16)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], routing.SCHEMA_VERSION)
             self.assertEqual(tuple(db.execute(
                 "SELECT requested_codex_model,requested_claude_model FROM jobs WHERE id='legacy'").fetchone()),
                 ("gpt-5", None))

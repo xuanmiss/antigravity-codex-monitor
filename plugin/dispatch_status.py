@@ -21,8 +21,17 @@ def _job(conversation, dispatch_id, db=None, *, page=None):
             interaction = "interaction_revision" if version >= 9 else "0"
             native_fields = "native_turn_id,native_rollout_path" if version >= 9 else "NULL AS native_turn_id,NULL AS native_rollout_path"
             page_sql = "substr(json_extract(trace,'$.final_message'),?,?)" if page else "NULL"
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='handoff_links'").fetchone():
+                handoff = ("""coalesce((SELECT source_dispatch_id FROM handoff_links
+                        WHERE handoff_links.dispatch_id=jobs.id),json_extract(trace,'$.handoff_source_dispatch'))
+                    AS handoff_source_dispatch, coalesce((SELECT source_executor FROM handoff_links
+                        WHERE handoff_links.dispatch_id=jobs.id),json_extract(trace,'$.handoff_source_executor'))
+                    AS handoff_source_executor""")
+            else:
+                handoff = ("""json_extract(trace,'$.handoff_source_dispatch') AS handoff_source_dispatch,
+                    json_extract(trace,'$.handoff_source_executor') AS handoff_source_executor""")
             row = db.execute(f"""SELECT executor,status,cwd,resume,started,updated,{native_fields},{lineage},{launch} AS launch_model,
-                {attempt} AS attempt_id, json_extract(trace,'$.handoff_from') AS handoff_from,
+                {attempt} AS attempt_id, json_extract(trace,'$.handoff_from') AS handoff_from,{handoff},
                 json_extract(trace,'$.workdir') AS workdir, json_extract(trace,'$.model') AS trace_model,
                 coalesce({registered}json_extract(trace,'$.session_id'),'') AS session_id,
                 {interaction} AS interaction_revision,
@@ -136,6 +145,8 @@ def summary(conversation, dispatch_id, *, db=None, reconcile=True, final_message
                   attempt_id=job["attempt_id"], native_session_id=native, resume_session_id=native,
                   can_resume=bool(native), resume_unavailable_reason=None if native else localize("尚未收到执行器的原生会话 ID"),
                   handoff_from=job["handoff_from"] if native and native != job["handoff_from"] else None,
+                  handoff_source_dispatch=job.get("handoff_source_dispatch") or None,
+                  handoff_source_executor=job.get("handoff_source_executor") or None,
                   model=model, model_source=source, workdir=job["workdir"] or job["cwd"] or None,
                   updated_ms=job["updated"])
     pending = job["pending_questions"]

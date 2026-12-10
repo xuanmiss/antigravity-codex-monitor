@@ -327,5 +327,14 @@
   "插队指令已提交，将在下一步介入。": "Steer submitted; it will apply at the next step.",
   "未收到匹配的插队回执，请重试": "No matching steer receipt received. Try again.",
   "输入插队补充指令，将在下一步介入…": "Enter a mid-turn steer instruction for the next step…",
-  "插队已送达": "Steer delivered"
+  "插队已送达": "Steer delivered",
+  "转交评审": "Handoff review",
+  "由 {0} 转交评审": "Read-only review from {0}",
+  "由 {0} 转交的只读评审": "Read-only review handed off from {0}",
+  "转交评审说明": "Handoff review instructions",
+  "可选：说明希望对方重点评审什么…": "Optional: what should the reviewer focus on?",
+  "交给 {0}": "Hand to {0}",
+  "正在创建只读评审…": "Creating read-only review…",
+  "只读评审会复用本单工作目录，不修改文件。": "The read-only review reuses this task's working directory and does not modify files.",
+  "转交失败，请重试": "Handoff failed. Try again."
 }

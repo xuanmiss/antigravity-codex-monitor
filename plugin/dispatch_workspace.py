@@ -657,7 +657,7 @@ def plan_working_directory(job, resume_directory=None, *, busy_worktrees=(), par
             return WorkspacePlan(cwd, repo=repo, resume_source=native)
     target = checkout_path(root, conversation, repo)
     parallel_source = None
-    if (parallel_write and writing and job["executor"] == "codex" and not job["resume"]
+    if (parallel_write and writing and job["executor"] in routing.EXECUTORS and not job["resume"]
             and (not managed or not job["cwd"] or physical_path(job["cwd"]) == root)
             and any(paths_overlap(target, path) for path in busy_worktrees)):
         # Fresh concurrent workers snapshot the source project, never another worker's live edits.

@@ -776,3 +776,41 @@ html[lang="en"] #model-settings[data-executor="dsh"] {
 #language-error { margin: 8px 10px 2px; font: 13px/1.45 var(--sans); color: var(--ink); overflow-wrap: anywhere; }
 #language-error:empty { display: none; }
 @media (max-width: 780px) { #language-btn { display: none; } }
+.handoff-badge {
+  display: inline-block; max-width: 100%; padding: 0 6px; border-radius: 999px;
+  color: var(--ink-2); background: var(--surface-subtle); border: 1px solid var(--border-soft);
+  font: 500 10px/1.7 var(--sans); letter-spacing: .01em; white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis; vertical-align: middle;
+}
+.handoff-action { margin: 2px 0 4px; padding: 2px 0; }
+.handoff-action > summary {
+  width: fit-content; color: var(--ink-2); font: 11px/1.6 var(--sans); cursor: pointer;
+  list-style: none; padding: 1px 0;
+}
+.handoff-action > summary::-webkit-details-marker { display: none; }
+.handoff-action > summary::before { content: '↗ '; }
+.handoff-action > summary:hover { color: var(--ink); text-decoration: underline; }
+.handoff-action form {
+  display: grid; gap: 6px; margin-top: 5px; padding: 8px; border: 1px dashed var(--border);
+  border-radius: 9px; background: var(--surface-subtle);
+}
+.handoff-action textarea {
+  box-sizing: border-box; width: 100%; min-height: 2.4em; max-height: 9em; resize: vertical;
+  padding: 6px 9px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface);
+  color: var(--ink); font: 12px/1.55 var(--sans);
+}
+.handoff-action textarea:focus-visible { outline: 2px solid var(--clay); outline-offset: 1px; }
+.handoff-targets { display: flex; flex-wrap: wrap; gap: 6px; }
+.handoff-targets button {
+  color: var(--ink); background: var(--surface); border: 1px solid var(--border); border-radius: 6px;
+  padding: 4px 10px; font: 600 11px/1.5 var(--sans); cursor: pointer; white-space: nowrap;
+}
+.handoff-targets button:hover { border-color: var(--clay); }
+.handoff-targets button:disabled { opacity: .45; cursor: default; }
+.handoff-action small { color: var(--ink-2); font: 11px/1.5 var(--sans); }
+.handoff-action [role=alert] { margin: 0; color: var(--crimson); font: 12px/1.5 var(--sans); overflow-wrap: anywhere; }
+@media (max-width: 480px) {
+  .handoff-action form { padding: 7px; }
+  .handoff-targets { display: grid; grid-template-columns: repeat(auto-fit, minmax(88px, 1fr)); }
+  .handoff-targets button { width: 100%; white-space: normal; }
+}

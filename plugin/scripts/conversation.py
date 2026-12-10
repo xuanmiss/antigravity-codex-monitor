@@ -59,7 +59,7 @@ def bind(event, server_name='antigravity-codex-monitor_monitor'):
         if server not in (server_name, json.dumps(server_name)):
             return result
         tools = ("open_codex_monitor", "set_monitor_executor", "get_dispatch_status", "continue_monitor_dispatch",
-                 "reply_to_monitor_question")
+                 "reply_to_monitor_question", "handoff_monitor_dispatch")
         if tool not in tools and tool not in tuple(json.dumps(name) for name in tools):
             return result
         nested = args.get("Arguments", {})

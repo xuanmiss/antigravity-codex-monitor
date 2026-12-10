@@ -1357,6 +1357,40 @@ class DispatchTests(unittest.TestCase):
         finally:
             os.chdir(original)
 
+    def test_explicit_executor_override_keeps_conversation_route(self):
+        self.prepare("A", "first")
+        routing.choose("A", "codex", "first")
+        receipt = routing.prepare("A", "claude-once", "review", self.cwd, "read-only", executor="claude")
+        self.assertEqual((receipt["executor"], receipt["status"]), ("claude", "running"))
+        with routing.connection() as db:
+            self.assertEqual(db.execute("SELECT executor FROM routes WHERE conversation='A'").fetchone()[0], "codex")
+            self.assertEqual(db.execute("SELECT requested_executor FROM jobs WHERE id='claude-once'").fetchone()[0], "claude")
+        replay = routing.prepare("A", "claude-once", "review", self.cwd, "read-only", executor="claude")
+        self.assertTrue(replay["replayed"])
+        self.assertEqual(replay["executor"], "claude")
+        # A retry with a different or omitted executor is a different submission.
+        with self.assertRaisesRegex(ValueError, "该派单 ID 已用于其他任务"):
+            routing.prepare("A", "claude-once", "review", self.cwd, "read-only", executor="codex")
+        with self.assertRaisesRegex(ValueError, "该派单 ID 已用于其他任务"):
+            routing.prepare("A", "claude-once", "review", self.cwd, "read-only")
+
+    def test_explicit_executor_checks_availability_and_matching_models(self):
+        self.prepare("A", "seed")
+        with patch.object(routing, "executable", side_effect=lambda key: key if key == "codex" else None), \
+                patch.object(routing, "discover_executable", return_value=None):
+            with self.assertRaisesRegex(ValueError, "Claude"):
+                routing.prepare("A", "missing-claude", "review", self.cwd, "read-only", executor="claude")
+        with self.assertRaisesRegex(ValueError, "executor 必须"):
+            routing.prepare("A", "invalid", "review", self.cwd, "read-only", executor="other")
+        with self.assertRaisesRegex(ValueError, "仅适用于 Codex"):
+            routing.prepare("A", "wrong-model", "review", self.cwd, "read-only",
+                            executor="claude", codex_model="gpt-5")
+        with self.assertRaisesRegex(ValueError, "仅适用于 DSH"):
+            routing.prepare("A", "wrong-dsh-model", "review", self.cwd, "read-only",
+                            executor="claude", dsh_model="deepseek-v4-pro")
+        with routing.connection() as db:
+            self.assertIsNone(db.execute("SELECT 1 FROM jobs WHERE id IN ('missing-claude','invalid','wrong-model','wrong-dsh-model')").fetchone())
+
     def test_dsh_events_pair_by_call_id_and_preserve_observed_exit(self):
         trace = {"events": []}
         for i in ("a", "b"):
@@ -1378,6 +1412,33 @@ class DispatchTests(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("git"), "requires Git")
 class GitWorkspaceTests(unittest.TestCase):
+    def test_parallel_write_isolates_all_executors(self):
+        git = dispatch_workspace.git
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, CODEX_HOME=tmp, GIT_CONFIG_COUNT="0",
+                ANTIGRAVITY_SCRATCH_DIR=str(Path(tmp) / "scratch")), \
+                patch.object(Path, "home", return_value=Path(tmp)), \
+                patch.object(routing, "executable", side_effect=lambda key: key), \
+                patch.object(routing, "discover_executable", return_value=None), \
+                patch.object(routing, "spawn_worker", return_value=MagicMock(pid=os.getpid())):
+            repo = Path(tmp).resolve() / "project"
+            repo.mkdir()
+            git(repo, "init", "-q")
+            (repo / "app.py").write_text("print('one')\n", encoding="utf-8")
+            git(repo, "add", "app.py")
+            git(repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "base")
+            for executor, did in (("claude", "one"), ("codex", "two"), ("claude", "three")):
+                receipt = routing.prepare("room", did, "write task", str(repo), "write", executor=executor)
+                self.assertEqual((receipt["executor"], receipt["status"]), (executor, "running"))
+            with routing.connection() as db:
+                plans = [json.loads(row[0])["workspace_plan"] for row in
+                         db.execute("SELECT trace FROM jobs WHERE id IN ('one','two','three') ORDER BY rowid")]
+                leases = [row[0] for row in db.execute("""SELECT resource_path FROM resource_leases
+                    WHERE kind='workspace' AND dispatch_id IN ('one','two','three') ORDER BY dispatch_id""")]
+            targets = [plan["target"] for plan in plans]
+            self.assertTrue(all(targets), targets)
+            self.assertEqual(len(set(targets)), 3, targets)
+            self.assertEqual(len(set(leases)), 3, leases)
+
     def test_staged_module_layout_matches_git_after_add_rename_remove_and_expansion(self):
         git = dispatch_workspace.git
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, CODEX_HOME=tmp, GIT_CONFIG_COUNT="0",
