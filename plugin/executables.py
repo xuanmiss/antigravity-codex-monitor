@@ -50,7 +50,9 @@ def windows_install_dirs(name):
     import winreg
 
     relative = r"Software\Microsoft\Windows\CurrentVersion\Uninstall"
-    products = {"DeepSeek Harness"} if name == "dsh" else {"Codex", "OpenAI Codex", "Codex CLI"}
+    products = ({"DeepSeek Harness"} if name == "dsh"
+                else {"Claude", "Claude Code"} if name == "claude"
+                else {"Codex", "OpenAI Codex", "Codex CLI"})
     for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
         for view in (winreg.KEY_WOW64_64KEY, winreg.KEY_WOW64_32KEY):
             try:
@@ -95,6 +97,7 @@ def mac_app(bundle):
 
 def linux_app_dirs(name):
     ids = (("com.deepseek.dsh", "deepseek-harness", "DeepSeek Harness") if name == "dsh"
+           else ("claude", "claude-code", "Claude") if name == "claude"
            else ("com.openai.codex", "codex", "Codex"))
     data_dirs = [os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share",
                  *os.environ.get("XDG_DATA_DIRS", "/usr/local/share:/usr/share").split(":")]
@@ -114,20 +117,41 @@ def linux_app_dirs(name):
                 continue
 
 
-@lru_cache(maxsize=6)
+@lru_cache(maxsize=9)
 def registered_dirs(name, platform, refresh):
     # The visible panel polls frequently. Cache directory metadata, not file existence.
     if platform == "win32":
         dirs = list(windows_path_dirs())
         for root in windows_install_dirs(name):
             dirs.extend([root / "resources/runtime/cli/bin", root / "bin"] if name == "dsh" else
+                        [root, root / "bin", root / "resources/bin"] if name == "claude" else
                         [root / "bin", root / "resources", root / "app/resources"])
     elif platform == "darwin":
-        bundle_id = "com.deepseek.dsh" if name == "dsh" else "com.openai.codex"
-        bundle_name = "DeepSeek Harness.app" if name == "dsh" else "Codex.app"
-        relative = "Contents/Resources/runtime/cli/bin" if name == "dsh" else "Contents/Resources"
-        dirs = [root / relative for root in (mac_app(bundle_id), Path.home() / "Applications" / bundle_name,
-                                              Path("/Applications") / bundle_name) if root]
+        if name == "claude":
+            dirs = []
+            app_support = Path.home() / "Library/Application Support"
+            candidates = []
+            for parent_name in ("Claude", "Claude-3p"):
+                root = app_support / parent_name / "claude-code"
+                if root.is_dir():
+                    for entry in root.glob("*/*/claude.app/Contents/MacOS"):
+                        try:
+                            candidates.append((entry.stat().st_mtime_ns, entry))
+                        except OSError:
+                            continue
+            candidates.sort(key=lambda item: item[0], reverse=True)
+            dirs.extend(entry for _, entry in candidates)
+            for app_root in (mac_app("com.anthropic.claudefordesktop"),
+                             Path.home() / "Applications/Claude.app",
+                             Path("/Applications/Claude.app")):
+                if app_root:
+                    dirs.append(app_root / "Contents/Helpers")
+        else:
+            bundle_id = "com.deepseek.dsh" if name == "dsh" else "com.openai.codex"
+            bundle_name = "DeepSeek Harness.app" if name == "dsh" else "Codex.app"
+            relative = "Contents/Resources/runtime/cli/bin" if name == "dsh" else "Contents/Resources"
+            dirs = [root / relative for root in (mac_app(bundle_id), Path.home() / "Applications" / bundle_name,
+                                                  Path("/Applications") / bundle_name) if root]
     else:
         dirs = []
         for root in linux_app_dirs(name):
@@ -144,6 +168,8 @@ def search_dirs(name, platform):
         current = codex_home() / "packages/standalone/current"
         yield current / "bin"
         yield current
+    elif name == "claude":
+        yield Path.home() / ".claude/local"
     prefix = npm_prefix()
     if prefix:
         yield prefix if windows else prefix / "bin"
@@ -155,10 +181,17 @@ def search_dirs(name, platform):
         if appdata:
             yield appdata / "npm"
         if local:
-            yield local / "Programs" / ("DeepSeek Harness/resources/runtime/cli/bin" if name == "dsh" else "OpenAI/Codex/bin")
+            if name == "claude":
+                yield local / "AnthropicClaude"
+            else:
+                yield local / "Programs" / ("DeepSeek Harness/resources/runtime/cli/bin" if name == "dsh" else "OpenAI/Codex/bin")
             yield local / "pnpm"
     else:
         yield os.environ.get("NVM_BIN")
+        if name == "claude":
+            nvm_versions = Path.home() / ".nvm/versions/node"
+            if nvm_versions.is_dir():
+                yield from sorted(nvm_versions.glob("*/bin"), reverse=True)
         yield os.environ.get("XDG_BIN_HOME")
         yield Path.home() / ("Library/pnpm" if platform == "darwin" else ".local/share/pnpm")
         brew = absolute(os.environ.get("HOMEBREW_PREFIX"))
@@ -171,7 +204,7 @@ def search_dirs(name, platform):
 
 
 def executable(name):
-    if name not in ("codex", "dsh"):
+    if name not in ("codex", "dsh", "claude"):
         raise ValueError(f"Unknown executor: {name}")
     windows = sys.platform == "win32"
     extensions = (".exe", ".cmd", ".bat", ".com") if windows else ("",)
@@ -242,32 +275,79 @@ def codex_command(path, *, allow_custom=False):
             if (root / binary).is_file():
                 return [str(root / binary)]
     entry = package / "bin/codex.js"
-    # npm either colocates Node with its shim or uses a separately installed runtime.
-    # Never pass a bare program name or a relative PATH entry to CreateProcess.
-    if entry.is_file():
-        folders = [shim.parent]
-        if nvm := absolute(os.environ.get("NVM_SYMLINK")):
-            folders.append(nvm)
-        for key in ("ProgramW6432", "ProgramFiles"):
-            if folder := absolute(os.environ.get(key)):
-                folders.append(folder / "nodejs")
-        folders.extend(path for part in os.environ.get('PATH', '').split(os.pathsep) if (path := absolute(part)))
-        for folder in folders:
-            node = folder / "node.exe"
-            if node.is_file():
-                return [str(node), str(entry)]
+    if entry.is_file() and (node := _windows_node(shim)):
+        return [str(node), str(entry)]
     raise ValueError(localize("找不到与 npm Codex 配套的安全启动程序"))
 
 
+def _windows_node(shim):
+    # npm either colocates Node with its shim or uses a separately installed runtime.
+    # Never pass a bare program name or a relative PATH entry to CreateProcess.
+    folders = [shim.parent]
+    if nvm := absolute(os.environ.get("NVM_SYMLINK")):
+        folders.append(nvm)
+    for key in ("ProgramW6432", "ProgramFiles"):
+        if folder := absolute(os.environ.get(key)):
+            folders.append(folder / "nodejs")
+    folders.extend(path for part in os.environ.get("PATH", "").split(os.pathsep) if (path := absolute(part)))
+    for folder in folders:
+        node = folder / "node.exe"
+        if node.is_file():
+            return node
+    return None
+
+
+def claude_command(path, *, allow_custom=False):
+    """Resolve a Windows npm shim without running its batch code."""
+    shim = Path(path)
+    if sys.platform != "win32" or shim.suffix.lower() not in (".cmd", ".bat"):
+        return [str(shim)]
+    if not shim.is_absolute():
+        raise ValueError(localize("Claude Code 启动程序须为绝对路径"))
+    with shim.open("rb") as stream:
+        source = stream.read(16385)
+    pattern = (r'"([^"\r\n]*[\\/]@anthropic-ai[\\/]claude-code[\\/]'
+               r'(?:bin[\\/]claude\.exe|cli\.js|cli-wrapper\.cjs))"')
+    refs = re.findall(pattern, os.fsdecode(source), re.I) if len(source) <= 16384 else []
+    if not refs:
+        if allow_custom or absolute(os.environ.get("ANTIGRAVITY_MONITOR_CLAUDE_PATH")) == shim:
+            return [str(shim)]
+        raise ValueError(localize("自定义批处理入口请通过 ANTIGRAVITY_MONITOR_CLAUDE_PATH 指定"))
+    machine = platform.machine().lower()
+    arch = {"amd64": "x64", "x86_64": "x64", "arm64": "arm64", "aarch64": "arm64"}.get(machine)
+    for ref in refs:
+        ref = re.sub(r"^%(?:~dp0|dp0%)[\\/]?", lambda _: str(shim.parent) + os.sep, ref, flags=re.I)
+        entry = Path(ref.replace("\\", os.sep))
+        if not entry.is_absolute():
+            continue
+        package = entry.parent.parent if entry.suffix.lower() == ".exe" else entry.parent
+        binaries = [package / "bin/claude.exe"]
+        if arch:
+            variant = f"claude-code-win32-{arch}/claude.exe"
+            binaries[:0] = [package / "node_modules/@anthropic-ai" / variant, package.parent / variant]
+        for binary in binaries:
+            if binary.is_file():
+                return [str(binary)]
+        for script in (entry, package / "cli.js", package / "cli-wrapper.cjs"):
+            if script.suffix.lower() != ".exe" and script.is_file() and (node := _windows_node(shim)):
+                return [str(node), str(script)]
+    if allow_custom or absolute(os.environ.get("ANTIGRAVITY_MONITOR_CLAUDE_PATH")) == shim:
+        return [str(shim)]
+    raise ValueError(localize("找不到与 npm Claude Code 配套的安全启动程序"))
+
+
 _version_cache = {}
-_version_locks = {name: Lock() for name in ("codex", "dsh")}
+_version_locks = {name: Lock() for name in ("codex", "dsh", "claude")}
 
 
 def _probe(name, path):
     try:
-        command = codex_command(path) if name == "codex" else [path]
-        result = subprocess.run([*command, "--version"], stdin=subprocess.DEVNULL, capture_output=True,
-                                timeout=8, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        command = {"codex": codex_command, "claude": claude_command}.get(name)
+        args = command(path) if command else [path]
+        env = {k: v for k, v in os.environ.items() if k not in ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT")}
+        result = subprocess.run([*args, "--version"], stdin=subprocess.DEVNULL, capture_output=True,
+                                cwd=str(Path(__file__).resolve().parent), env=env, timeout=8,
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         return {"available": False, "path": path, "reason": localize("版本检测失败（{0}）", type(exc).__name__)}
     output = (result.stdout + b"\n" + result.stderr).decode("utf-8", "replace")
@@ -309,4 +389,4 @@ def ready_executable(name):
 
 if __name__ == "__main__":
     with use_language(os.environ.get("ANTIGRAVITY_MONITOR_PROBE_LANG") or active_language()):
-        print(json.dumps({name: probe(name) for name in ("codex", "dsh")}, ensure_ascii=True))
+        print(json.dumps({name: probe(name) for name in ("codex", "dsh", "claude")}, ensure_ascii=True))

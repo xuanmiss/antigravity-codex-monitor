@@ -49,6 +49,52 @@ class BrowserAudit(unittest.TestCase):
         panel = Path(__file__).resolve().parents[1]/"plugin/ui/app.html"
         self.assertEqual(exercise_panel(panel, PAGE.split("async function run(){", 1)[0] + RENAME_PAGE), "passed")
 
+    def test_claude_route_and_choice_at_both_panel_widths_and_languages(self):
+        panel = Path(__file__).resolve().parents[1]/"plugin/ui/app.html"
+        self.assertEqual(exercise_panel(panel, PAGE.split("async function run(){", 1)[0] + CLAUDE_PAGE), "passed")
+
+
+CLAUDE_PAGE = r'''
+Object.assign(state,{dsh_model_policy:'inherit_only'});
+state.executors.claude={available:true};
+let routeWrites=[];
+window.addEventListener('message', ({source,data})=>{
+  if(source!==frame.contentWindow||data.id==null)return;
+  const args=data.params?.arguments;
+  if(data.params?.name==='set_monitor_executor'){
+    routeWrites.push(args.executor); state.route_executor=args.executor;
+    setTimeout(()=>reply(data.id,state),50);
+  }
+});
+async function run(){
+  frame.src='panel.html';
+  await until(()=>q('#chat-feed .round-pair'),'initial panel');
+  push();
+  await until(()=>q('[data-route-pick="claude"]')&&!q('#route-control').hidden,'claude route');
+  for(const width of [320,1100]){
+    frame.style.width=width+'px';
+    for(const [lang,label] of [['zh-CN','派给 Claude'],['en','Send to Claude']]){
+      state.language=lang; state.route_executor='codex'; state.pending_choice=null;
+      q('#refresh-btn').click();
+      await until(()=>doc().documentElement.lang===lang,'language '+lang);
+      const button=q('[data-route-pick="claude"]'), box=button.getBoundingClientRect();
+      check(box.width>0&&box.left>=0&&box.right<=width+.5,'claude route visible '+width+' '+JSON.stringify({w:box.width,l:box.left,r:box.right,hidden:q('#route-control').hidden}));
+      button.click();
+      await until(()=>q('#route-options').dataset.slide==='claude','claude slide');
+      await until(()=>q('#brand-executor').textContent==='Claude','claude brand');
+      state.pending_choice={dispatch_id:'pending-claude-'+width+'-'+lang,prompt:'Test'};push();
+      await until(()=>q('#first-choice').open,'claude choice');
+      const pick=q('[data-pick="claude"]'), pbox=pick.getBoundingClientRect();
+      check(pbox.width>0&&pbox.left>=0&&pbox.right<=width+.5,'claude pick visible '+width);
+      check(pick.textContent.includes(label),'claude pick language '+lang+' '+pick.textContent);
+      q('#first-choice').close();
+      await until(()=>!q('#first-choice').open,'choice closed');
+    }
+  }
+  check(routeWrites.length===4,'claude route writes');
+}
+run().then(()=>document.body.dataset.result='passed').catch(e=>document.body.dataset.result=String(e));
+</script>'''
 
 PAGE = r'''<!doctype html><meta charset="utf-8"><body data-result="loading">
 <iframe style="width:360px;height:640px;border:0"></iframe><script>

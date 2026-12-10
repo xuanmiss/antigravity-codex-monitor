@@ -1383,7 +1383,7 @@ def stop_dispatch(dispatch_id, run_token="", scope="", *, reason=""):
         if not any(t.get("dispatch_id") == dispatch_id and t.get("cancel_token") == run_token
                    for session in snapshot["sessions"] for t in session["turns"]):
             raise ValueError(localize("当前范围内找不到这笔正在运行的任务"))
-    if job and job["executor"] == "dsh":
+    if job and job["executor"] in ("dsh", "claude"):
         if job["status"] != "running" or job["control"] != run_token:
             raise ValueError(localize("这笔任务已结束或已重新启动"))
         if note and version >= 15:
@@ -1480,6 +1480,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 receipt = routing.continue_dispatch(owner[0], parent, data.get("dispatch_id"), data.get("reply"),
                     expected_parent_revision=data.get("expected_parent_revision", ""), origin="panel",
                     effort=data.get("effort"), codex_speed=data.get("codex_speed"), codex_model=data.get("codex_model"),
+                    claude_model=data.get("claude_model"),
                     dsh_model=data.get("dsh_model"), dsh_allow_subagents=data.get("dsh_allow_subagents"))
                 result = {"dispatch_receipt": receipt, "requested": True}
             elif action == "steer":

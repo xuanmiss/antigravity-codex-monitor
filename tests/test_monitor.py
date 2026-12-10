@@ -1062,6 +1062,7 @@ if sys.argv[1] != 'child':
 
         with patch.dict(os.environ, ANTIGRAVITY_MONITOR_DSH_PATH=str(cli),
                         ANTIGRAVITY_MONITOR_CODEX_PATH=str(self.path/"missing"),
+                        ANTIGRAVITY_MONITOR_CLAUDE_PATH=str(self.path/"missing-claude"),
                         DSH_TEST_PYTHON=sys.executable, DSH_TEST_FIXTURE=str(fixture)), patch.object(subprocess, "Popen", launch):
             try:
                 for name in ("first", "other"):

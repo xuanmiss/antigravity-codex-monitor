@@ -19,10 +19,10 @@ import legacy_dispatch
 import run_models
 
 ROOT = pathlib.Path(__file__).resolve().parent
-EXECUTORS = ("codex", "dsh")
+EXECUTORS = ("codex", "dsh", "claude")
 EFFORTS = ("low", "medium", "high", "xhigh", "max", "ultra")
 CODEX_SPEEDS = ("inherit", "fast", "standard")
-SCHEMA_VERSION = 15
+SCHEMA_VERSION = 16
 
 
 def now_ms():
@@ -263,6 +263,27 @@ def _ensure_schema(db):
         db.execute("""CREATE INDEX IF NOT EXISTS pending_steers
             ON dispatch_steers(dispatch_id,attempt_id,created_ms) WHERE state='accepted'""")
         db.execute("PRAGMA user_version=15")
+    if db.execute("PRAGMA user_version").fetchone()[0] < 16:
+        columns = {row["name"] for row in db.execute("PRAGMA table_info(jobs)")}
+        if "requested_claude_model" not in columns:
+            db.execute("ALTER TABLE jobs ADD COLUMN requested_claude_model TEXT")
+        # Keep the Codex guard valid for the third executor and reject a Claude
+        # model before a job can launch under Codex or DSH.
+        for name, operation in (("insert", "INSERT"), ("update", "UPDATE OF requested_codex_model, launch_codex_model, executor, status")):
+            db.execute(f"DROP TRIGGER IF EXISTS jobs_model_{name}")
+            db.execute(f"""CREATE TRIGGER jobs_model_{name} BEFORE {operation} ON jobs
+                WHEN NEW.requested_codex_model <> '' AND
+                  ((NEW.executor IS NOT NULL AND NEW.executor <> 'codex') OR
+                   (NEW.status = 'running' AND NEW.launch_codex_model IS NULL))
+                BEGIN SELECT RAISE(ABORT, 'invalid explicit Codex model dispatch'); END""")
+        for name, operation in (("insert", "INSERT"), ("update", "UPDATE OF requested_claude_model, executor, status")):
+            db.execute(f"DROP TRIGGER IF EXISTS jobs_claude_model_{name}")
+            db.execute(f"""CREATE TRIGGER jobs_claude_model_{name} BEFORE {operation} ON jobs
+                WHEN NEW.requested_claude_model <> '' AND
+                  ((NEW.executor IS NOT NULL AND NEW.executor <> 'claude') OR
+                   (NEW.status = 'running' AND NEW.executor IS NULL))
+                BEGIN SELECT RAISE(ABORT, 'invalid explicit Claude model dispatch'); END""")
+        db.execute("PRAGMA user_version=16")
     db.execute("CREATE INDEX IF NOT EXISTS job_scope ON jobs(conversation,status,created)")
 
 
@@ -471,6 +492,16 @@ def normalize_model(value):
     return value
 
 
+def normalize_claude_model(value):
+    if value is None or isinstance(value, str) and not value.strip():
+        return None
+    if isinstance(value, str):
+        value = value.strip(" ")
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/@\[\]-]{0,127}", value):
+        raise ValueError(localize("Claude 模型 ID 须为 1–128 个字符，以英文字母或数字开头，仅支持字母、数字和 ._:/@[]-"))
+    return value
+
+
 def normalize_bool_flag(value):
     if value is None:
         return None
@@ -569,6 +600,9 @@ def start_job(db, job_id, executor, *, retry=False, handing_off=""):
     if updates.monitor.local_state()["reload_required"]:
         raise ValueError(localize("Monitor 已更新，请重新加载 Monitor MCP 后用原派单编号重试。"))
     job = db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+    if "requested_claude_model" in job.keys() and job["requested_claude_model"] and executor != "claude":
+        raise ModelPolicyError("model_requires_claude",
+            localize("本单指定了 Claude 模型，请切换到 Claude 或移除模型参数。"))
     policy, panel_model, effort, speed = conversation_settings(db, job["conversation"])
     freeze_model(db, job, executor, retry, policy, panel_model)
     requested_dsh = job["requested_dsh_model"] if "requested_dsh_model" in job.keys() else None
@@ -646,7 +680,7 @@ def native_session_head(db, executor, session):
 
 def continuation_session(executor, trace, native_session_id=None, resume=None):
     sid = native_session_id or trace.get("session_id") or resume
-    if executor not in EXECUTORS or not is_identity(sid) or executor == "dsh" and trace.get("handoff_from") == sid:
+    if executor not in EXECUTORS or not is_identity(sid) or executor in ("dsh", "claude") and trace.get("handoff_from") == sid:
         return ""
     return sid
 
@@ -683,18 +717,18 @@ class ParentRevisionError(ValueError):
 
 
 def continue_dispatch(conversation, parent_dispatch_id, dispatch_id, reply, *, expected_parent_revision="",
-                      origin="agent", effort=None, codex_speed=None, codex_model=None,
+                      origin="agent", effort=None, codex_speed=None, codex_model=None, claude_model=None,
                       dsh_model=None, dsh_allow_subagents=None):
     reap_interrupted()
     with connection(True) as db:
         return _continue_dispatch_in_tx(db, conversation, parent_dispatch_id, dispatch_id, reply,
             expected_parent_revision=expected_parent_revision, origin=origin, effort=effort,
-            codex_speed=codex_speed, codex_model=codex_model,
+            codex_speed=codex_speed, codex_model=codex_model, claude_model=claude_model,
             dsh_model=dsh_model, dsh_allow_subagents=dsh_allow_subagents)
 
 
 def _continue_dispatch_in_tx(db, conversation, parent_dispatch_id, dispatch_id, reply, *, expected_parent_revision="",
-                             origin="agent", effort=None, codex_speed=None, codex_model=None,
+                             origin="agent", effort=None, codex_speed=None, codex_model=None, claude_model=None,
                              dsh_model=None, dsh_allow_subagents=None, from_question=False):
     import dispatch_status
     identity(conversation)
@@ -710,18 +744,20 @@ def _continue_dispatch_in_tx(db, conversation, parent_dispatch_id, dispatch_id, 
         raise ValueError(localize("无效的 Codex 速度"))
     codex_model = normalize_model(codex_model)
     dsh_model = normalize_model(dsh_model)
+    claude_model = normalize_claude_model(claude_model)
     dsh_allow_flag = normalize_bool_flag(dsh_allow_subagents)
-    if codex_model and dsh_model:
-        raise ValueError(localize("单次派单不能同时指定 Codex 和 DSH 模型"))
+    if sum(bool(model) for model in (codex_model, dsh_model, claude_model)) > 1:
+        raise ValueError(localize("单次派单不能同时指定多个执行器的模型"))
     parent = db.execute("SELECT * FROM jobs WHERE id=? AND conversation=?",
                         (parent_dispatch_id, conversation)).fetchone()
     if not parent:
         raise ValueError(localize("当前对话找不到该父派单"))
     effort = effort or parent["effort"]
-    spec_rest = (conversation, reply, origin, effort, codex_speed, codex_model, dsh_model, dsh_allow_flag)
+    spec_rest = (conversation, reply, origin, effort, codex_speed, codex_model, dsh_model, dsh_allow_flag, claude_model)
     old = db.execute("""SELECT conversation,prompt,origin,
                         coalesce((SELECT effort FROM dispatch_inputs WHERE id=jobs.id),effort),requested_speed,
-                        requested_codex_model,requested_dsh_model,requested_dsh_allow_subagents,parent_dispatch_id FROM jobs WHERE id=?""",
+                        requested_codex_model,requested_dsh_model,requested_dsh_allow_subagents,
+                        requested_claude_model,parent_dispatch_id FROM jobs WHERE id=?""",
                      (dispatch_id,)).fetchone()
     if old:
         recorded_parent = old["parent_dispatch_id"]
@@ -752,7 +788,7 @@ def _continue_dispatch_in_tx(db, conversation, parent_dispatch_id, dispatch_id, 
         can_auto_advance = (
             not expected_parent_revision
             and head_row is not None
-            and not (executor == "dsh" and head_trace.get("handoff_from") == session)
+            and not (executor in ("dsh", "claude") and head_trace.get("handoff_from") == session)
             and _is_lineage_ancestor(db, conversation, parent_dispatch_id, head["id"])
         )
         if not can_auto_advance:
@@ -766,10 +802,11 @@ def _continue_dispatch_in_tx(db, conversation, parent_dispatch_id, dispatch_id, 
     # produces the same structured lease conflict as any other dispatch.
     stamp = now_ms()
     db.execute("""INSERT INTO jobs (conversation,parent_dispatch_id,prompt,origin,effort,requested_speed,
-        requested_codex_model,requested_dsh_model,requested_dsh_allow_subagents,id,cwd,mode,resume,status,created,updated,panel_notified)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'pending',?,?,?)""",
+        requested_codex_model,requested_dsh_model,requested_dsh_allow_subagents,requested_claude_model,
+        id,cwd,mode,resume,status,created,updated,panel_notified)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,'pending',?,?,?)""",
         (conversation, actual_parent_id, reply, origin, effort, codex_speed, codex_model, dsh_model, dsh_allow_flag,
-         dispatch_id, cwd, parent["mode"], session, stamp, stamp, int(origin == "agent")))
+         claude_model, dispatch_id, cwd, parent["mode"], session, stamp, stamp, int(origin == "agent")))
     # The insert trigger inherits the parent's event watch. A new child also needs a live receiver.
     import event_followup
     if event_followup.watched(db, dispatch_id) and not event_followup.available(db, conversation):
@@ -1342,15 +1379,16 @@ def failed_before_launch(raw_trace):
     return message.startswith("Command '['git', '-C', ") and "'worktree', 'add', '--detach'" in message
 
 
-def prepare(conversation, job_id, prompt, cwd, mode="write", effort="medium", resume="", codex_speed=None, codex_model=None, *, followup_mode="", dsh_model=None, dsh_allow_subagents=None):
+def prepare(conversation, job_id, prompt, cwd, mode="write", effort="medium", resume="", codex_speed=None, codex_model=None, *, followup_mode="", dsh_model=None, dsh_allow_subagents=None, claude_model=None):
     import event_followup
     identity(conversation)
     identity(job_id)
     codex_model = normalize_model(codex_model)
     dsh_model = normalize_model(dsh_model)
+    claude_model = normalize_claude_model(claude_model)
     dsh_allow_flag = normalize_bool_flag(dsh_allow_subagents)
-    if codex_model and dsh_model:
-        raise ValueError(localize("单次派单不能同时指定 Codex 和 DSH 模型"))
+    if sum(bool(model) for model in (codex_model, dsh_model, claude_model)) > 1:
+        raise ValueError(localize("单次派单不能同时指定多个执行器的模型"))
     if codex_speed is not None and codex_speed not in CODEX_SPEEDS:
         raise ValueError(localize("无效的 Codex 速度"))
     if resume:
@@ -1373,9 +1411,10 @@ def prepare(conversation, job_id, prompt, cwd, mode="write", effort="medium", re
         if event_followup.legacy_table(db):
             # The current server makes its own decision below, including explicit timers.
             db.execute("DELETE FROM event_upgrade_calls WHERE owner=? AND dispatch=? AND submitted=0", (conversation, job_id))
-        spec = (conversation, prompt, cwd, mode, effort, resume, codex_model, dsh_model, dsh_allow_flag)
+        spec = (conversation, prompt, cwd, mode, effort, resume, codex_model, dsh_model, dsh_allow_flag, claude_model)
         old = db.execute("""SELECT conversation,prompt,cwd,mode,coalesce((SELECT effort FROM dispatch_inputs WHERE id=jobs.id),effort),
-                            resume,requested_codex_model,requested_dsh_model,requested_dsh_allow_subagents,status,executor,trace,parent_dispatch_id,requested_speed FROM jobs WHERE id=?""",
+                            resume,requested_codex_model,requested_dsh_model,requested_dsh_allow_subagents,requested_claude_model,
+                            status,executor,trace,parent_dispatch_id,requested_speed FROM jobs WHERE id=?""",
                          (job_id,)).fetchone()
         if old:
             input_speed = db.execute("SELECT speed FROM dispatch_inputs WHERE id=?", (job_id,)).fetchone()
@@ -1393,8 +1432,8 @@ def prepare(conversation, job_id, prompt, cwd, mode="write", effort="medium", re
         else:
             snapshot_model_settings(db, conversation)
             stamp = now_ms()
-            db.execute("""INSERT INTO jobs (id,conversation,prompt,cwd,mode,effort,resume,requested_codex_model,requested_dsh_model,requested_dsh_allow_subagents,status,created,updated,requested_speed)
-                          VALUES (?,?,?,?,?,?,?,?,?,?,'pending',?,?,?)""", (job_id, *spec, stamp, stamp, codex_speed))
+            db.execute("""INSERT INTO jobs (id,conversation,prompt,cwd,mode,effort,resume,requested_codex_model,requested_dsh_model,requested_dsh_allow_subagents,requested_claude_model,status,created,updated,requested_speed)
+                          VALUES (?,?,?,?,?,?,?,?,?,?,?,'pending',?,?,?)""", (job_id, *spec, stamp, stamp, codex_speed))
             db.execute("INSERT INTO dispatch_inputs(id,speed) VALUES (?,?)", (job_id, codex_speed))
             if event_followup.requested_mode(followup_mode) in ("auto", "event"):
                 event_followup.register_in_transaction(db, conversation, job_id)
@@ -1402,7 +1441,7 @@ def prepare(conversation, job_id, prompt, cwd, mode="write", effort="medium", re
         if route in unhealthy:
             raise ValueError(localize("对话已选 {0}，该执行器暂时不可用，请重新检测或在面板切换执行器。", route))
         if not available:
-            raise ValueError(localize("未检测到 Codex 或 DSH，请安装并配置其中一个执行器后重试派单"))
+            raise ValueError(localize("未检测到 Codex、DSH 或 Claude，请安装并配置其中一个执行器后重试派单"))
         if old and len(available) > 1:
             if codex_model:
                 require_override(conversation_settings(db, conversation)[0])
@@ -1473,7 +1512,7 @@ def cancel_pending(conversation, job_id, *, reason=""):
 def choose(conversation, executor, job_id="", *, codex_speed=None, conversation_speed=None):
     identity(conversation)
     if executor not in EXECUTORS:
-        raise ValueError(localize("请选择 Codex 或 DSH"))
+        raise ValueError(localize("请选择 Codex、DSH 或 Claude"))
     if codex_speed is not None and (not job_id or executor != "codex" or codex_speed not in CODEX_SPEEDS):
         raise ValueError(localize("请仅为这笔 Codex 派单选择随配置、标准或 Fast"))
     if conversation_speed is not None and (not job_id or conversation_speed not in CODEX_SPEEDS):
@@ -1533,7 +1572,7 @@ def save_dsh_model_settings(conversation, *, policy=None, model=None, effort=Non
 
 
 def save_new_chat_models(executor, *, policy=None, model=None, effort=None, allow_subagents=None):
-    if executor not in EXECUTORS:
+    if executor not in ("codex", "dsh"):
         raise ValueError(localize("请选择 Codex 或 DSH"))
     _save_model_settings(executor, None, policy, model, effort, allow_subagents=allow_subagents)
 
@@ -1765,7 +1804,7 @@ def turn_worker_fields(row, trace):
         fields["worker_running"] = True
         if "attempt_id" in row.keys() and row["attempt_id"]:
             fields["cancel_token"] = row["attempt_id"]
-    if row["executor"] == "dsh":
+    if row["executor"] in ("dsh", "claude"):
         run = trace.get("dsh_control") or {}
         if row["status"] == "running" and lease_path(database(), run):
             fields.setdefault("cancel_token", run["run_token"])
@@ -1932,7 +1971,7 @@ def merge_sessions(sessions, limit, requested, repo_identity, format_time, conve
         started, updated, status = row["started"], row["updated"], row["status"]
         events = trace.get("events", [])
         turn = dict(turn_id=did, dispatch_id=did, conversation_id=row["conversation"], executor=row["executor"],
-                    native_session_id=trace.get("session_id") or "", model="", effort=row["effort"] if row["executor"] == "codex" else "",
+                    native_session_id=trace.get("session_id") or "", model="", effort=row["effort"] if row["executor"] in ("codex", "claude") else "",
                     cwd=cwd, workspace_kind=trace.get("workspace_kind"), prompt=row["prompt"], final_message=trace.get("final_message", ""), status=status,
                     started_ms=started, started_fmt=format_time(started), ended_fmt="",
                     last_event_ms=trace.get("last_event_ms"), duration_s=None,

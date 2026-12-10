@@ -26,6 +26,10 @@ def dsh_home(env=None, *, cwd=None, resolve=True):
     return _data_home("DSH_HOME", "~/.dsh", env, cwd=cwd, resolve=resolve)
 
 
+def claude_home(env=None, *, cwd=None, resolve=True):
+    return _data_home("CLAUDE_CONFIG_DIR", "~/.claude", env, cwd=cwd, resolve=resolve)
+
+
 def monitor_connection(config):
     """Find the installer-owned registration, including the original unversioned entry."""
     for name, entry in config.get("mcpServers", {}).items():
@@ -44,10 +48,14 @@ def codex_environment():
     # The dispatch clients use their own auth stores. Only Monitor settings from the
     # host's namespace are part of the dispatch environment.
     settings = {"ANTIGRAVITY_SCRATCH_DIR", *("ANTIGRAVITY_MONITOR_" + suffix for suffix in (
-        "CODEX_PATH", "DSH_PATH", "CODEX_MODEL", "CODEX_MODEL_POLICY", "CODEX_TRANSPORT",
-        "DSH_EFFORT", "DSH_STORED_AUTH", "PYTHON", "VERIFY_READ_ONLY", "WRITE_SANDBOX"))}
-    env = {key: os.environ[key] for key in os.environ if "ANTIGRAVITY" not in key.upper() or key.upper() in settings}
+        "CODEX_PATH", "DSH_PATH", "CLAUDE_PATH", "CODEX_MODEL", "CODEX_MODEL_POLICY", "CODEX_TRANSPORT",
+        "DSH_EFFORT", "DSH_STORED_AUTH", "CLAUDE_MODEL", "CLAUDE_TIMEOUT_S", "PYTHON", "VERIFY_READ_ONLY", "WRITE_SANDBOX"))}
+    blocked = {"CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"}
+    env = {key: os.environ[key] for key in os.environ
+           if key not in blocked and ("ANTIGRAVITY" not in key.upper() or key.upper() in settings)}
     env["CODEX_HOME"] = str(codex_home())
     if env.get("DSH_HOME"):
         env["DSH_HOME"] = str(dsh_home())
+    if env.get("CLAUDE_CONFIG_DIR"):
+        env["CLAUDE_CONFIG_DIR"] = str(claude_home())
     return env

@@ -438,6 +438,8 @@ def seed_submodules(repo, target, scope, covered, entries, *, migrate):
             continue  # Its content was seeded before the upgrade; retain later deletions.
         if not source.exists():  # A locally removed module has no working files to copy.
             continue
+        if not (source / ".git").exists() and source.is_dir() and not any(source.iterdir()):
+            continue  # Uninitialized submodule empty placeholder; keep placeholder as-is.
         if not (source / ".git").exists() or git_root(source) != source:
             raise ValueError(localize("子模块尚未就绪：{0}。请先在原项目初始化该子模块，再重试原派单。", source))
         if dest.is_dir() and any(dest.iterdir()):

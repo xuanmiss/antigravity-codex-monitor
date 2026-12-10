@@ -16,7 +16,7 @@ import time
 from plugin.monitor_language import active_language, localize, use_language
 from plugin import dsh_groups, updates
 from plugin.dispatch_log import retry_sharing, worker_alive
-from plugin.codex_paths import codex_home, dsh_home, monitor_env, monitor_connection
+from plugin.codex_paths import claude_home, codex_home, dsh_home, monitor_env, monitor_connection
 
 ROOT = Path(__file__).resolve().parent
 DEFAULT_TARGET = Path.home() / '.gemini/config/plugins/antigravity-codex-monitor'
@@ -74,7 +74,8 @@ print(importlib.metadata.version("mcp"))
 
 def executor_report(target, entry, script, python):
     env = monitor_env(entry, target)
-    env.update(CODEX_HOME=str(codex_home(env, cwd=target)), DSH_HOME=str(dsh_home(env, cwd=target)))
+    env.update(CODEX_HOME=str(codex_home(env, cwd=target)), DSH_HOME=str(dsh_home(env, cwd=target)),
+               CLAUDE_CONFIG_DIR=str(claude_home(env, cwd=target)))
     env["ANTIGRAVITY_MONITOR_PROBE_LANG"] = active_language()
     result = subprocess.run([python, str(script.resolve())], cwd=target if target.is_dir() else ROOT, env=env, capture_output=True,
                             stdin=subprocess.DEVNULL, timeout=25, check=True)
@@ -93,12 +94,13 @@ def doctor(args):
     previous = updates.installed_version(args.target_dir)
     package = updates.installed_version(ROOT / 'plugin')
     return {'installed_version': previous, 'package_version': package,
-            'major_upgrade': updates.major_notice(previous, package), 'python':python, 'codex':report['codex']['path'], 'codex_version':report['codex'].get('version'), 'dsh':report['dsh']['path'], 'executors':report, 'installed':(args.target_dir/'plugin.json').is_file(), 'source_ui_exists':(ROOT/'plugin/ui/app.html').is_file(), 'installed_ui_exists':(args.target_dir/'ui/app.html').is_file(), 'standalone_skill_conflict':conflict.exists(), 'warning':localize('检测到独立的 codex-worker 技能，将保留现有文件。') if conflict.exists() else None}
+            'major_upgrade': updates.major_notice(previous, package), 'python':python, 'codex':report['codex']['path'], 'codex_version':report['codex'].get('version'), 'dsh':report['dsh']['path'], 'claude':report['claude']['path'], 'claude_version':report['claude'].get('version'), 'executors':report, 'installed':(args.target_dir/'plugin.json').is_file(), 'source_ui_exists':(ROOT/'plugin/ui/app.html').is_file(), 'installed_ui_exists':(args.target_dir/'ui/app.html').is_file(), 'standalone_skill_conflict':conflict.exists(), 'warning':localize('检测到独立的 codex-worker 技能，将保留现有文件。') if conflict.exists() else None}
 
 
 def check_target(target):
     target = target.expanduser().resolve()
-    data_homes = (codex_home(), dsh_home(), (Path.home()/'.codex').resolve(), (Path.home()/'.dsh').resolve())
+    data_homes = (codex_home(), dsh_home(), claude_home(),
+                  (Path.home()/'.codex').resolve(), (Path.home()/'.dsh').resolve(), (Path.home()/'.claude').resolve())
     if (
         target == target.parent or target == Path.home().resolve()
         or target == ROOT or target in ROOT.parents or ROOT in target.parents
@@ -130,9 +132,9 @@ def require_owned_plugin(target):
 def configured_homes(target, config):
     entry = config.get('mcpServers', {}).get(monitor_connection(config), {})
     service_env = monitor_env(entry, target)
-    homes = {(Path.home() / name).resolve() for name in ('.codex', '.dsh')}
+    homes = {(Path.home() / name).resolve() for name in ('.codex', '.dsh', '.claude')}
     for env in (service_env, os.environ):
-        for data_home in (codex_home, dsh_home):
+        for data_home in (codex_home, dsh_home, claude_home):
             path = data_home(env, cwd=target, resolve=False)
             homes.update((path, path.resolve()))
     if any(target.is_relative_to(home) for home in homes):
@@ -529,7 +531,7 @@ def verify(args):
             executors = executor_report(target, entry, target / 'executables.py', command)
             if not any(item['available'] for item in executors.values()):
                 reasons = ', '.join(f"{name}: {info['reason']}" for name, info in executors.items())
-                raise RuntimeError(localize("MCP 面板正常，两个执行器均未通过启动检测。{0}", reasons))
+                raise RuntimeError(localize('MCP 面板正常，所有执行器均未通过启动检测。{0}', reasons))
             facts['executors'] = executors
         return facts
     finally:

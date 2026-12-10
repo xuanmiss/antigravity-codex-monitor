@@ -112,7 +112,7 @@ def summary(conversation, dispatch_id, *, db=None, reconcile=True, final_message
         routing.reap_interrupted()
         job = _job(conversation, dispatch_id, page=page)
     terminal = job["status"] in ("completed", "aborted", "failed")
-    model = job["trace_model"] if job["executor"] == "dsh" else None
+    model = job["trace_model"] if job["executor"] in ("dsh", "claude") else None
     source = "recorded" if model else None
     reply = job["reply"] or ""
     if terminal and job["session_id"] and job["started"]:
@@ -129,7 +129,7 @@ def summary(conversation, dispatch_id, *, db=None, reconcile=True, final_message
         model, source = job["launch_model"], "launch"
     native = job["session_id"] or None
     if not native and terminal and job["resume"] and routing.is_identity(job["resume"]):
-        if not (job["executor"] == "dsh" and job["handoff_from"] == job["resume"]):
+        if not (job["executor"] in ("dsh", "claude") and job["handoff_from"] == job["resume"]):
             native = job["resume"]
     result = dict(dispatch_id=dispatch_id, conversation_id=conversation, status=job["status"], executor=job["executor"],
                   parent_dispatch_id=job["parent_dispatch_id"], origin=job["origin"],
