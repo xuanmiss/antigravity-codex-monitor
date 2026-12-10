@@ -175,6 +175,36 @@ type ReplyDraft = { text: string; dispatchId: string; error: string; sending: bo
 const replyDrafts = new Map<string, ReplyDraft>();
 type HandoffDraft = { text: string; error: string; sending: boolean };
 const handoffDrafts = new Map<string, HandoffDraft>();
+type WorktreeOp = 'merge' | 'discard';
+type WorktreePreview = {
+  ready?: boolean; can_discard?: boolean; reason?: string; warnings?: string[];
+  worktree_path?: string; source_repo?: string; source_branch?: string;
+  source_head?: string; worktree_head?: string; ahead_commits?: number; diffstat?: string;
+  uncommitted_files?: string[]; unmerged_commits?: string[]; referenced_by?: string[];
+  confirm_token?: string; expires_at_ms?: number; merged?: boolean; discarded?: boolean;
+  fast_forward?: boolean;
+};
+type WorktreeDraft = { preview?: WorktreePreview; error: string; sending: boolean; done: string };
+const worktreeDrafts = new Map<string, WorktreeDraft>();
+type WorktreeDiffLine = {type: 'context' | 'add' | 'del'; old_line: number | null; new_line: number | null; text: string};
+type WorktreeDiffHunk = {header: string; old_start: number; old_count: number; new_start: number; new_count: number;
+  lines: WorktreeDiffLine[]};
+type WorktreeDiffFile = {path: string; old_path: string; status: string; binary: boolean; truncated: boolean;
+  hunks: WorktreeDiffHunk[]};
+type WorktreeDiffData = {dispatch_id: string; conversation_id: string; workdir: string; repo: string; base: string;
+  head: string; diff_revision: string; truncated: boolean; bytes: number; total_bytes?: number; max_bytes: number;
+  has_changes: boolean; files: WorktreeDiffFile[]};
+type ReviewComment = {id: string; dispatch_id: string; diff_revision: string; path: string; side: 'old' | 'new';
+  line: number; snippet: string; text: string};
+type ReviewEditor = {dispatch: string; path: string; side: 'old' | 'new'; line: number; snippet: string; text: string};
+type DiffDraft = {data?: WorktreeDiffData; loading: boolean; error: string};
+type ReviewSubmit = {childId: string; sending: boolean; error: string; done: string};
+const diffDrafts = new Map<string, DiffDraft>();
+const reviewComments = new Map<string, ReviewComment[]>();
+const reviewSubmits = new Map<string, ReviewSubmit>();
+let reviewCommentsLoaded = false;
+let reviewEditor: ReviewEditor | null = null;
+const REVIEW_STORAGE_KEY = 'antigravity-monitor.review-comments.v1';
 type Answer = {selected: string[]; text: string};
 type QuestionDraft = {address: QuestionAddress; question?: PendingQuestion; answers: Answer[]; replyId: string;
   sending: boolean; error: string; receipt?: QuestionReceipt};
@@ -1298,6 +1328,87 @@ function canContinue(turn?: Turn): boolean {
   return turn?.can_continue === true && ['completed', 'aborted', 'failed'].includes(turn.status) && !turn.pending_questions?.length;
 }
 
+function ensureReviewComments(): void {
+  if (reviewCommentsLoaded) return;
+  reviewCommentsLoaded = true;
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const raw = localStorage.getItem(REVIEW_STORAGE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as Record<string, ReviewComment[]>;
+    if (!parsed || typeof parsed !== 'object') return;
+    for (const [dispatch, rows] of Object.entries(parsed)) {
+      if (!Array.isArray(rows)) continue;
+      const valid = rows.filter((row): row is ReviewComment => !!row && typeof row.id === 'string'
+        && typeof row.path === 'string' && typeof row.diff_revision === 'string'
+        && typeof row.line === 'number' && Number.isFinite(row.line)
+        && (row.side === 'old' || row.side === 'new') && typeof row.text === 'string');
+      if (valid.length) reviewComments.set(dispatch, valid);
+    }
+  } catch {
+    // A corrupt draft store must never block the panel.
+  }
+}
+
+function persistReviewComments(): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const payload: Record<string, ReviewComment[]> = {};
+    for (const [dispatch, rows] of reviewComments) if (rows.length) payload[dispatch] = rows;
+    localStorage.setItem(REVIEW_STORAGE_KEY, JSON.stringify(payload));
+  } catch {
+    // Storage can be unavailable (private mode, quota); in-memory drafts still work.
+  }
+}
+
+function reviewFor(dispatch: string): ReviewComment[] {
+  ensureReviewComments();
+  return reviewComments.get(dispatch) || [];
+}
+
+function reviewCommentStale(comment: ReviewComment, revision: string): boolean {
+  return !!revision && comment.diff_revision !== revision;
+}
+
+function formatReviewComments(comments: ReviewComment[], mode: 'fix' | 'handoff' = 'fix'): string {
+  const intro = mode === 'handoff'
+    ? tr('请以只读方式评审这份工作副本，并针对以下行内批注给出结论或修复建议：')
+    : tr('请根据以下行内批注修复当前工作副本，并在完成后说明每条的处置：');
+  const lines = [intro, ''];
+  comments.forEach((comment, index) => {
+    lines.push(tr('{0}. {1}:{2}{3}', index + 1, comment.path, comment.line,
+      comment.side === 'old' ? tr('（修改前）') : ''));
+    const snippet = (comment.snippet || '').replace(/\s+/g, ' ').trim();
+    if (snippet) lines.push(`   > ${snippet}`);
+    lines.push(`   ${(comment.text || '').replace(/\r\n/g, '\n').trim()}`);
+    lines.push('');
+  });
+  return lines.join('\n').trim();
+}
+
+function reviewAnchor(dispatch: string, path: string, side: string, line: number): string {
+  return `${dispatch}:${path}:${side}:${line}`;
+}
+
+function diffDraft(dispatch: string): DiffDraft {
+  let draft = diffDrafts.get(dispatch);
+  if (!draft) {
+    draft = {loading: false, error: ''};
+    diffDrafts.set(dispatch, draft);
+  }
+  return draft;
+}
+
+function reviewSubmitDraft(dispatch: string, mode: 'fix' | 'handoff'): ReviewSubmit {
+  const key = `${dispatch}:${mode}`;
+  let draft = reviewSubmits.get(key);
+  if (!draft) {
+    draft = {childId: '', sending: false, error: '', done: ''};
+    reviewSubmits.set(key, draft);
+  }
+  return draft;
+}
+
 function questionDraft(address: QuestionAddress): QuestionDraft {
   const key = questionKey(address);
   let draft = questionDrafts.get(key);
@@ -2075,12 +2186,55 @@ function render(focusedTurn?: Turn, cohort = computeMultiTaskCohort(state.sessio
             <p role="alert" hidden></p>
           </form>
         </details>` : '';
+      const worktreeEligible = handoffFinished && !!received.dispatch_id && !!received.conversation_id
+        && received.workspace_kind === 'worktree';
+      const worktreePanel = (op: WorktreeOp): string => {
+        const dispatch = received.dispatch_id || '';
+        const draft = dispatch ? worktreeDrafts.get(`${dispatch}:${op}`) : undefined;
+        const preview = draft?.preview;
+        const warnings = (preview?.warnings || []).map(esc).join('<br />');
+        let body = '';
+        if (draft?.sending) body = `<small>${preview ? tr('正在执行…') : tr('正在检查…')}</small>`;
+        else if (draft?.done) body = `<small class="worktree-done">${esc(draft.done)}</small>`;
+        else if (draft?.error) body = `<p role="alert">${esc(draft.error)}</p>`;
+        else if (preview) {
+          if (op === 'merge') {
+            body = preview.ready
+              ? `<small>${tr('将把 {0} 个提交合入 {1}。', preview.ahead_commits || 0, preview.source_branch || tr('源分支'))}</small>`
+                + (preview.diffstat ? `<pre class="worktree-diffstat">${esc(preview.diffstat)}</pre>` : '')
+                + `<button type="button" data-worktree-confirm="merge" data-worktree-dispatch="${esc(dispatch)}">${tr('确认合并')}</button>`
+              : `<small class="worktree-blocked">${esc(preview.reason || tr('当前不可合并'))}</small>`;
+          } else {
+            body = preview.can_discard
+              ? `<small>${tr('清理后无法恢复。')}${warnings ? `<br />${warnings}` : ''}</small>`
+                + `<button type="button" data-worktree-confirm="discard" data-worktree-dispatch="${esc(dispatch)}">${tr('确认清理')}</button>`
+              : `<small class="worktree-blocked">${warnings || tr('当前不可清理')}</small>`;
+          }
+        }
+        return `<div class="worktree-op" data-op="${op}">
+          <button type="button" data-worktree-op="${op}" data-worktree-dispatch="${esc(dispatch)}"${draft?.sending ? ' disabled' : ''}>${op === 'merge' ? tr('合并副本') : tr('清理副本')}</button>
+          ${body}
+        </div>`;
+      };
+      const worktreeHtml = worktreeEligible && received.dispatch_id ? `
+        <details class="worktree-action" data-key="${esc(tKey)}:worktree-ops" ${expandedKeys.has(tKey + ':worktree-ops') ? 'open' : ''}>
+          <summary>${tr('工作副本操作')}</summary>
+          <div class="worktree-actions">
+            ${worktreePanel('merge')}
+            ${worktreePanel('discard')}
+          </div>
+        </details>` : '';
+      const diffEligible = handoffFinished && !!received.dispatch_id && !!received.conversation_id
+        && received.workspace_kind === 'worktree';
+      const diffHtml = diffEligible ? worktreeDiffToolHtml(received.dispatch_id || '', true) : '';
       const parent = received.dispatch_id;
       const owned = received.conversation_id && (!hostConversation || received.conversation_id === hostConversation);
       const composing = parent && owned && !received.pending_questions?.length && (canContinue(received) ||
         (received === latest && (received.worker_running || received.status === 'running')) || replyDrafts.has(parent));
       return `<div class="round-pair${finishing ? ' finishing-turn' : ''}" data-executor="${executor}"${received.origin ? ` data-origin="${esc(received.origin)}"` : ''}>${agBubble}${codexBubble}
         ${handoffHtml}
+        ${worktreeHtml}
+        ${diffHtml}
         ${parent && received.conversation_id ? questionCards(received, !!owned) : ''}
         ${composing ? `<form class="reply-compose" data-parent="${esc(parent)}">
           <textarea rows="2" required data-editor="reply:${esc(parent)}" maxlength="1000000" aria-label="${tr("回复本轮")}" placeholder="${tr("写下给执行器的回复…")}"></textarea>
@@ -3357,6 +3511,365 @@ async function sendHandoff(button: HTMLButtonElement): Promise<void> {
   }
 }
 
+function worktreeTurn(dispatch: string) {
+  return state.sessions?.find(s => s.session_id === selectedSid)?.turns.find(t => t.dispatch_id === dispatch);
+}
+
+function worktreeDraft(dispatch: string, op: WorktreeOp): WorktreeDraft {
+  const key = `${dispatch}:${op}`;
+  let draft = worktreeDrafts.get(key);
+  if (!draft) {
+    draft = {error:'', sending:false, done:''};
+    worktreeDrafts.set(key, draft);
+  }
+  return draft;
+}
+
+async function callWorktreeTool(op: WorktreeOp, dispatch: string, conversation: string, dryRun: boolean,
+                                 token = ''): Promise<WorktreePreview> {
+  const args = {dispatch_id:dispatch, conversation_id:conversation, dry_run:dryRun, confirm_token:token};
+  const tool = op === 'merge' ? 'merge_monitor_worktree' : 'discard_monitor_worktree';
+  type WorktreeResult = {worktree_receipt?: WorktreePreview; error?: string};
+  let result: WorktreeResult | undefined;
+  if (isWebMode) {
+    const response = await fetch(`/api/worktree/${op}`, {method:'POST',
+      headers:{'Content-Type':'application/json',
+        'X-Monitor-Action': op === 'merge' ? 'worktree_merge' : 'worktree_discard'},
+      body:JSON.stringify(args)});
+    result = await response.json();
+    if (!response.ok) throw Error(result?.error || tr('工作副本操作失败，请重试'));
+  } else {
+    if (!app || !connected) throw Error(tr('面板尚未连接，请稍后重试'));
+    const response = await app.callServerTool({name:tool, arguments:args});
+    result = response.structuredContent as WorktreeResult;
+    if (response.isError) throw Error(result?.error || tr('工作副本操作失败，请重试'));
+  }
+  if (!result?.worktree_receipt) throw Error(result?.error || tr('工作副本操作失败，请重试'));
+  return result.worktree_receipt;
+}
+
+async function previewWorktree(op: WorktreeOp, dispatch: string): Promise<void> {
+  const turn = worktreeTurn(dispatch);
+  if (!turn?.conversation_id) return;
+  const draft = worktreeDraft(dispatch, op);
+  if (draft.sending) return;
+  draft.sending = true;
+  draft.error = '';
+  draft.done = '';
+  draft.preview = undefined;
+  render();
+  try {
+    draft.preview = await callWorktreeTool(op, dispatch, turn.conversation_id, true);
+  } catch (error) {
+    draft.error = error instanceof Error ? error.message : String(error);
+  } finally {
+    draft.sending = false;
+    render();
+  }
+}
+
+async function confirmWorktree(op: WorktreeOp, dispatch: string): Promise<void> {
+  const turn = worktreeTurn(dispatch);
+  const draft = worktreeDraft(dispatch, op);
+  const token = draft.preview?.confirm_token;
+  if (!turn?.conversation_id || !token || draft.sending) return;
+  draft.sending = true;
+  draft.error = '';
+  render();
+  try {
+    await callWorktreeTool(op, dispatch, turn.conversation_id, false, token);
+    draft.preview = undefined;
+    draft.done = op === 'merge' ? tr('已合并到源分支。') : tr('已清理工作副本。');
+    lastFingerprint = '';
+    void pollNow();
+  } catch (error) {
+    draft.error = error instanceof Error ? error.message : String(error);
+  } finally {
+    draft.sending = false;
+    render();
+  }
+}
+
+function diffLineHtml(dispatch: string, file: WorktreeDiffFile, line: WorktreeDiffLine, revision: string): string {
+  const side: 'old' | 'new' = line.type === 'del' ? 'old' : 'new';
+  const number = side === 'old' ? line.old_line : line.new_line;
+  if (number == null) return '';
+  const comments = reviewFor(dispatch).filter(c => c.path === file.path && c.side === side && c.line === number);
+  const stale = comments.filter(c => reviewCommentStale(c, revision)).length;
+  const marker = comments.length
+    ? `<span class="diff-review-mark" title="${tr('{0} 条批注', comments.length)}${stale ? tr('，其中 {0} 条已过期', stale) : ''}">${comments.length}${stale ? '⚠' : ''}</span>`
+    : '';
+  const row = `<div class="diff-line ${line.type}">
+    <span class="diff-ln">${line.old_line ?? ''}</span>
+    <span class="diff-ln">${line.new_line ?? ''}</span>
+    <span class="diff-sign">${line.type === 'add' ? '+' : line.type === 'del' ? '-' : ' '}</span>
+    <span class="diff-text">${esc(line.text || ' ')}</span>
+    ${marker}
+    <button type="button" class="diff-comment-add" data-diff-comment="1" data-diff-dispatch="${esc(dispatch)}"
+      data-diff-path="${esc(file.path)}" data-diff-side="${side}" data-diff-line="${number}"
+      data-diff-snippet="${esc(line.text)}" aria-label="${tr('在 {0}:{1} 添加批注', esc(file.path), number)}">+</button>
+  </div>`;
+  if (!reviewEditor || reviewEditor.dispatch !== dispatch || reviewEditor.path !== file.path
+    || reviewEditor.side !== side || reviewEditor.line !== number) return row;
+  return row + `<form class="review-compose" data-review="${esc(dispatch)}" data-review-path="${esc(file.path)}"
+      data-review-side="${side}" data-review-line="${number}" data-review-snippet="${esc(line.text)}">
+      <textarea rows="2" maxlength="10000" data-editor="review:${esc(reviewAnchor(dispatch, file.path, side, number))}"
+        placeholder="${tr('针对 {0}:{1} 写批注，保存后可发回修复或转交评审…', esc(file.path), number)}">${esc(reviewEditor.text)}</textarea>
+      <div class="review-compose-actions"><button type="submit">${tr('保存批注')}</button><button type="button" data-review-cancel="1">${tr('取消')}</button></div>
+    </form>`;
+}
+
+function diffFileHtml(dispatch: string, file: WorktreeDiffFile, revision: string): string {
+  const labels: Record<string, string> = {added: tr('新增'), deleted: tr('已删除'), renamed: tr('重命名'), copied: tr('已复制'), modified: tr('已修改')};
+  const label = labels[file.status] || file.status || tr('已修改');
+  const heading = file.old_path && file.old_path !== file.path ? `${file.old_path} → ${file.path}` : file.path;
+  let body = '';
+  if (file.binary) body = `<div class="diff-note">${tr('二进制文件，未生成文本 Diff。')}</div>`;
+  else if (!file.hunks.length) body = `<div class="diff-note">${tr('无文本改动。')}</div>`;
+  else body = file.hunks.map(hunk => `<div class="diff-hunk">
+      <div class="diff-hunk-head">${esc(hunk.header)}</div>
+      ${hunk.lines.map(line => diffLineHtml(dispatch, file, line, revision)).join('')}
+    </div>`).join('');
+  return `<details class="diff-file" open>
+    <summary><span class="diff-status s-${esc(file.status || 'modified')}">${esc(label)}</span>
+      <code>${esc(heading)}</code>${file.truncated ? `<span class="diff-warn">${tr('已截断')}</span>` : ''}</summary>
+    ${body}
+  </details>`;
+}
+
+function reviewCommentHtml(dispatch: string, comment: ReviewComment, revision: string): string {
+  const stale = reviewCommentStale(comment, revision);
+  return `<div class="review-comment${stale ? ' stale' : ''}" data-review-id="${esc(comment.id)}">
+    <div class="review-comment-head"><code>${esc(comment.path)}:${comment.line}</code>
+      <span class="review-side">${comment.side === 'old' ? tr('修改前') : tr('当前')}</span>
+      ${stale ? `<span class="review-stale">${tr('已过期')}</span>` : ''}
+      <button type="button" class="review-remove" data-review-remove="${esc(comment.id)}" data-review-dispatch="${esc(dispatch)}">${stale ? tr('清除') : tr('删除')}</button>
+    </div>
+    ${comment.snippet ? `<small>${esc(comment.snippet)}</small>` : ''}
+    <p>${esc(comment.text)}</p>
+  </div>`;
+}
+
+function reviewBarHtml(dispatch: string, revision: string): string {
+  const comments = reviewFor(dispatch);
+  if (!comments.length) return '';
+  const stale = comments.filter(comment => reviewCommentStale(comment, revision)).length;
+  const turn = worktreeTurn(dispatch);
+  const fix = reviewSubmitDraft(dispatch, 'fix');
+  const handoff = reviewSubmitDraft(dispatch, 'handoff');
+  const targets = (['codex', 'dsh', 'claude'] as const).filter(key => key !== turn?.executor
+    && (state.executors ? state.executors[key]?.available === true : true));
+  const feedback = fix.error || handoff.error || fix.done || handoff.done;
+  return `<div class="review-bar" data-review-bar="${esc(dispatch)}">
+    <div class="review-bar-head"><strong>${tr('已标注 {0} 条批注', comments.length)}</strong>
+      ${stale ? `<span class="review-stale-count">${tr('{0} 条已过期', stale)}</span>` : ''}</div>
+    <div class="review-list">${comments.map(comment => reviewCommentHtml(dispatch, comment, revision)).join('')}</div>
+    <div class="review-actions">
+      <button type="button" data-review-fix="${esc(dispatch)}"${fix.sending ? ' disabled' : ''}>${fix.sending ? tr('正在发回…') : tr('发回当前执行器修复')}</button>
+      <span class="review-handoff-label">${tr('转交评审：')}</span>
+      ${targets.length ? targets.map(key => `<button type="button" data-review-handoff="${key}"
+        data-review-dispatch="${esc(dispatch)}"${handoff.sending ? ' disabled' : ''}>${tr('交给 {0}', executorLabel(key))}</button>`).join('')
+        : `<small class="review-no-target">${tr('暂无可转交的执行器')}</small>`}
+    </div>
+    <small class="review-feedback">${esc(feedback || tr('批注先保存在本机草稿；提交后才会发送给执行器。'))}</small>
+  </div>`;
+}
+
+function reviewDiffHtml(dispatch: string): string {
+  const draft = diffDrafts.get(dispatch);
+  const data = draft?.data;
+  if (!data && !reviewFor(dispatch).length && !draft?.error) return '';
+  const truncated = data?.truncated
+    ? `<span class="diff-warn">${tr('Diff 超出 {0} KiB，已截断', Math.round((data.max_bytes || 0) / 1024))}</span>` : '';
+  const viewer = data ? `<details class="diff-viewer" open>
+      <summary>${tr('完整 Diff · {0} 个文件', data.files.length)}${data.truncated ? tr(' · 已截断') : ''}
+        <code>${esc((data.diff_revision || '').slice(0, 12))}</code></summary>
+      ${truncated}
+      <div class="diff-files">${data.files.length
+        ? data.files.map(file => diffFileHtml(dispatch, file, data.diff_revision)).join('')
+        : `<div class="diff-note">${tr('工作区与基线一致。')}</div>`}</div>
+      ${reviewBarHtml(dispatch, data.diff_revision)}
+    </details>`
+    : (reviewFor(dispatch).length ? reviewBarHtml(dispatch, '') : '');
+  return `<div class="worktree-diff-review">${viewer}
+    ${draft?.error ? `<p role="alert" class="diff-error">${esc(draft.error)}</p>` : ''}</div>`;
+}
+
+function worktreeDiffToolHtml(dispatch: string, eligible: boolean): string {
+  if (!eligible || !dispatch) return '';
+  const draft = diffDrafts.get(dispatch);
+  return `<div class="worktree-diff-tool">
+    <button type="button" class="diff-review-button" data-diff-load="${esc(dispatch)}"${draft?.loading ? ' disabled' : ''}>${
+      draft?.loading ? tr('正在加载 Diff…') : draft?.data ? tr('刷新完整 Diff') : tr('审阅完整 Diff')}</button>
+    ${reviewDiffHtml(dispatch)}
+  </div>`;
+}
+
+async function loadWorktreeDiff(dispatch: string): Promise<void> {
+  const turn = worktreeTurn(dispatch);
+  if (!dispatch || !turn?.conversation_id) return;
+  const draft = diffDraft(dispatch);
+  if (draft.loading) return;
+  draft.loading = true;
+  draft.error = '';
+  render();
+  try {
+    let data: WorktreeDiffData | undefined;
+    if (isWebMode) {
+      const params = new URLSearchParams({dispatch_id:dispatch, conversation_id:turn.conversation_id});
+      const response = await fetch('/api/worktree/diff?' + params.toString(), {cache:'no-store'});
+      const payload = await response.json() as {worktree_diff?:WorktreeDiffData; error?:string};
+      if (!response.ok) throw Error(payload?.error || tr('加载完整 Diff 失败，请重试'));
+      data = payload?.worktree_diff;
+    } else {
+      if (!app || !connected) throw Error(tr('面板尚未连接，请稍后重试'));
+      const response = await app.callServerTool({name:'get_worktree_diff',
+        arguments:{dispatch_id:dispatch, conversation_id:turn.conversation_id}}, {timeout:60000});
+      const payload = response.structuredContent as {worktree_diff?:WorktreeDiffData; error?:string} | undefined;
+      if (response.isError) throw Error(payload?.error || tr('加载完整 Diff 失败，请重试'));
+      data = payload?.worktree_diff;
+    }
+    if (!data?.diff_revision) throw Error(tr('未收到有效的 Diff 版本，请重试'));
+    draft.data = data;
+  } catch (error) {
+    draft.error = error instanceof Error ? error.message : String(error);
+  } finally {
+    draft.loading = false;
+    render();
+  }
+}
+
+function saveReviewComment(form: HTMLFormElement): void {
+  const dispatch = form.dataset.review || '';
+  const path = form.dataset.reviewPath || '';
+  const side = form.dataset.reviewSide === 'old' ? 'old' : 'new';
+  const line = Number(form.dataset.reviewLine);
+  const text = (form.querySelector('textarea')?.value || '').trim();
+  if (!dispatch || !path || !Number.isFinite(line) || !text) return;
+  const revision = diffDrafts.get(dispatch)?.data?.diff_revision || '';
+  const rows = reviewFor(dispatch).slice();
+  rows.push({id:crypto.randomUUID(), dispatch_id:dispatch, diff_revision:revision, path, side, line,
+    snippet:form.dataset.reviewSnippet || '', text});
+  reviewComments.set(dispatch, rows);
+  persistReviewComments();
+  reviewEditor = null;
+  render();
+}
+
+function removeReviewComment(dispatch: string, id: string): void {
+  const rows = reviewFor(dispatch).filter(comment => comment.id !== id);
+  if (rows.length) reviewComments.set(dispatch, rows);
+  else reviewComments.delete(dispatch);
+  persistReviewComments();
+  render();
+}
+
+async function submitReviewFix(dispatch: string): Promise<void> {
+  const turn = worktreeTurn(dispatch);
+  const comments = reviewFor(dispatch);
+  if (!turn?.conversation_id || !comments.length) return;
+  const draft = reviewSubmitDraft(dispatch, 'fix');
+  if (draft.sending) return;
+  const child = draft.childId || crypto.randomUUID();
+  draft.childId = child;
+  draft.sending = true;
+  draft.error = '';
+  draft.done = '';
+  render();
+  const args = {parent_dispatch_id:dispatch, dispatch_id:child, conversation_id:turn.conversation_id,
+    expected_parent_revision:turn.continue_revision || '', reply:formatReviewComments(comments, 'fix'), origin:'panel'};
+  try {
+    type ReplyResult = {dispatch_receipt?:{dispatch_id:string}; error?:string};
+    let result: ReplyResult | undefined;
+    if (isWebMode) {
+      const response = await fetch('/api/dispatch/continue', {method:'POST',
+        headers:{'Content-Type':'application/json', 'X-Monitor-Action':'continue'}, body:JSON.stringify(args)});
+      result = await response.json();
+      if (!response.ok) throw Error(result?.error || tr('发回修复失败，请重试'));
+    } else {
+      if (!app || !connected) throw Error(tr('面板尚未连接，请稍后重试'));
+      const response = await app.callServerTool({name:'continue_monitor_dispatch', arguments:args});
+      result = response.structuredContent as ReplyResult;
+      if (response.isError) throw Error(result?.error || tr('发回修复失败，请重试'));
+    }
+    if (result?.dispatch_receipt?.dispatch_id !== child) {
+      throw Error(result?.error || tr('未收到匹配的派单回执，请重试'));
+    }
+    reviewComments.delete(dispatch);
+    persistReviewComments();
+    draft.done = tr('已发回当前执行器修复。');
+    draft.childId = '';
+    turn.can_continue = false;
+    pinnedTarget = {dispatchId:child};
+    pinResolved = false;
+    runningAtPinRelease = null;
+    stateEpoch++;
+    lastFingerprint = '';
+    void pollNow();
+  } catch (error) {
+    draft.error = error instanceof Error ? error.message : String(error);
+    lastFingerprint = '';
+    void pollNow();
+  } finally {
+    draft.sending = false;
+    render();
+  }
+}
+
+async function submitReviewHandoff(button: HTMLButtonElement): Promise<void> {
+  const dispatch = button.dataset.reviewDispatch || '';
+  const target = button.dataset.reviewHandoff as Executor | undefined;
+  const turn = worktreeTurn(dispatch);
+  const comments = reviewFor(dispatch);
+  if (!turn?.conversation_id || !target || !comments.length) return;
+  const draft = reviewSubmitDraft(dispatch, 'handoff');
+  if (draft.sending) return;
+  const child = draft.childId || crypto.randomUUID();
+  draft.childId = child;
+  draft.sending = true;
+  draft.error = '';
+  draft.done = '';
+  render();
+  const args = {source_dispatch_id:dispatch, target_executor:target,
+    instruction:formatReviewComments(comments, 'handoff'), dispatch_id:child,
+    conversation_id:turn.conversation_id, expected_source_revision:turn.continue_revision || ''};
+  try {
+    type HandoffResult = {dispatch_receipt?:{dispatch_id:string}; followup_artifact?:string; error?:string};
+    let result: HandoffResult | undefined;
+    if (isWebMode) {
+      const response = await fetch('/api/dispatch/handoff', {method:'POST',
+        headers:{'Content-Type':'application/json', 'X-Monitor-Action':'handoff'}, body:JSON.stringify(args)});
+      result = await response.json();
+      if (!response.ok) throw Error(result?.error || tr('转交评审失败，请重试'));
+    } else {
+      if (!app || !connected) throw Error(tr('面板尚未连接，请稍后重试'));
+      const response = await app.callServerTool({name:'handoff_monitor_dispatch', arguments:args});
+      result = response.structuredContent as HandoffResult;
+      if (response.isError) throw Error(result?.error || tr('转交评审失败，请重试'));
+    }
+    if (result?.dispatch_receipt?.dispatch_id !== child) {
+      throw Error(result?.error || tr('未收到匹配的派单回执，请重试'));
+    }
+    reviewComments.delete(dispatch);
+    persistReviewComments();
+    draft.done = tr('已创建只读评审。');
+    draft.childId = '';
+    pinnedTarget = {dispatchId:child};
+    pinResolved = false;
+    runningAtPinRelease = null;
+    stateEpoch++;
+    lastFingerprint = '';
+    void pollNow();
+  } catch (error) {
+    draft.error = error instanceof Error ? error.message : String(error);
+    lastFingerprint = '';
+    void pollNow();
+  } finally {
+    draft.sending = false;
+    render();
+  }
+}
+
 function wireFollowupHint(): void {
   const bar = document.getElementById('dispatch-followup');
   const button = document.getElementById('followup-help');
@@ -3433,6 +3946,10 @@ function wireControls(): void {
       editQuestion(input.form, input);
       return;
     }
+    if (input.form?.dataset.review) {
+      if (reviewEditor) reviewEditor.text = input.value;
+      return;
+    }
     if (input.form?.dataset.handoff) {
       const dispatch = input.form.dataset.handoff!;
       const draft = handoffDrafts.get(dispatch);
@@ -3467,6 +3984,7 @@ function wireControls(): void {
     const form = event.target as HTMLFormElement;
     if (form.dataset.handoff) return;
     if (form.dataset.question) void sendQuestion(form);
+    else if (form.dataset.review) saveReviewComment(form);
     else void sendReply(form);
   });
   document.getElementById('mt-expand-btn')?.addEventListener('click', () => {
@@ -3514,6 +4032,52 @@ function wireControls(): void {
   const codexIcon = document.getElementById('route-codex-icon');
   if (codexIcon) codexIcon.innerHTML = MINI_OPENAI_SVG;
   document.addEventListener?.('click', event => {
+    const diffLoad = (event.target as Element).closest<HTMLButtonElement>('[data-diff-load]');
+    if (diffLoad) {
+      void loadWorktreeDiff(diffLoad.dataset.diffLoad || '');
+      return;
+    }
+    const diffComment = (event.target as Element).closest<HTMLButtonElement>('[data-diff-comment]');
+    if (diffComment) {
+      reviewEditor = {dispatch:diffComment.dataset.diffDispatch || '',
+        path:diffComment.dataset.diffPath || '',
+        side:diffComment.dataset.diffSide === 'old' ? 'old' : 'new',
+        line:Number(diffComment.dataset.diffLine), snippet:diffComment.dataset.diffSnippet || '', text:''};
+      render();
+      return;
+    }
+    const reviewCancel = (event.target as Element).closest<HTMLButtonElement>('[data-review-cancel]');
+    if (reviewCancel) {
+      reviewEditor = null;
+      render();
+      return;
+    }
+    const reviewRemove = (event.target as Element).closest<HTMLButtonElement>('[data-review-remove]');
+    if (reviewRemove) {
+      removeReviewComment(reviewRemove.dataset.reviewDispatch || '', reviewRemove.dataset.reviewRemove || '');
+      return;
+    }
+    const reviewFix = (event.target as Element).closest<HTMLButtonElement>('[data-review-fix]');
+    if (reviewFix) {
+      void submitReviewFix(reviewFix.dataset.reviewFix || '');
+      return;
+    }
+    const reviewHandoff = (event.target as Element).closest<HTMLButtonElement>('[data-review-handoff]');
+    if (reviewHandoff) {
+      void submitReviewHandoff(reviewHandoff);
+      return;
+    }
+    const worktreeOp = (event.target as Element).closest<HTMLButtonElement>('[data-worktree-op]');
+    if (worktreeOp) {
+      void previewWorktree(worktreeOp.dataset.worktreeOp as WorktreeOp, worktreeOp.dataset.worktreeDispatch || '');
+      return;
+    }
+    const worktreeConfirm = (event.target as Element).closest<HTMLButtonElement>('[data-worktree-confirm]');
+    if (worktreeConfirm) {
+      void confirmWorktree(worktreeConfirm.dataset.worktreeConfirm as WorktreeOp,
+        worktreeConfirm.dataset.worktreeDispatch || '');
+      return;
+    }
     const handoff = (event.target as Element).closest<HTMLButtonElement>('[data-handoff-target]');
     if (handoff) { void sendHandoff(handoff); return; }
     const stop = (event.target as Element).closest<HTMLButtonElement>('[data-stop-job]');

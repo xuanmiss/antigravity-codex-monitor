@@ -21,6 +21,8 @@ import model_catalog
 import conversation_delete
 import routing
 import updates
+import worktree_diff
+import worktree_ops
 from state_payload import _fit_state, _payload_size, event_page, turn_text_page, MAX_PAYLOAD_BYTES
 import dashboard_server as dashboard_server_loader
 from mcp.types import CallToolResult, TextContent
@@ -358,6 +360,131 @@ def handoff_monitor_dispatch(
         conversation_id=conversation_id, expected_source_revision=expected_source_revision,
         followup_mode=followup_mode), conversation_id, focus_dispatch_id=child,
         followup_mode=event_followup.requested_mode(followup_mode))
+
+
+MERGE_WORKTREE_TOOL = "merge_monitor_worktree"
+if len("mcp_antigravity-codex-monitor_monitor_" + MERGE_WORKTREE_TOOL) > 64:
+    raise ValueError("Monitor worktree merge tool exceeds the host name limit")
+
+DISCARD_WORKTREE_TOOL = "discard_monitor_worktree"
+if len("mcp_antigravity-codex-monitor_monitor_" + DISCARD_WORKTREE_TOOL) > 64:
+    raise ValueError("Monitor worktree discard tool exceeds the host name limit")
+
+
+@mcp.tool(
+    name=MERGE_WORKTREE_TOOL,
+    title="合并工作副本 / Merge worktree",
+    description=(
+        "Panel-UI-only tool (visibility=['app']). Preview or confirm merging a Monitor-managed worktree "
+        "back into its source branch. Preview with dry_run=true first, then pass its short-lived "
+        "confirm_token with dry_run=false. The source must be a clean named branch and all worktree edits "
+        "must be committed. A failed merge preserves the worktree and commits for retry."
+    ),
+    meta=APP_ONLY_META,
+    annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
+)
+def merge_monitor_worktree(
+    dispatch_id: Annotated[str, Field(description="Monitor dispatch ID that owns the managed worktree.")],
+    conversation_id: Annotated[
+        str, Field(description="Current Antigravity conversation ID that scopes this call.")
+    ] = "",
+    dry_run: Annotated[
+        bool, Field(description="True previews without touching Git; False requires a confirm_token.")
+    ] = True,
+    confirm_token: Annotated[
+        str, Field(description="Short-lived token from the matching dry_run preview. Empty when previewing.")
+    ] = "",
+) -> CallToolResult:
+    try:
+        receipt = worktree_ops.merge_monitor_worktree(dispatch_id, conversation_id,
+                                                      dry_run=dry_run, confirm_token=confirm_token)
+        if dry_run:
+            text = (localize("可以合并") if receipt.get("ready")
+                    else (receipt.get("reason") or localize("当前不可合并")))
+        else:
+            text = localize("已合并工作副本")
+        return CallToolResult(content=[TextContent(type="text", text=text)],
+                              structuredContent={"worktree_receipt": receipt})
+    except (ValueError, OSError, sqlite3.Error) as exc:
+        return CallToolResult(content=[TextContent(type="text", text=str(exc))],
+                              structuredContent={"error": str(exc),
+                                                 "code": getattr(exc, "code", "worktree_failed")},
+                              isError=True)
+
+
+@mcp.tool(
+    name=DISCARD_WORKTREE_TOOL,
+    title="清理工作副本 / Discard worktree",
+    description=(
+        "Panel-UI-only tool (visibility=['app']). Preview or confirm discarding a Monitor-managed "
+        "worktree. Preview with dry_run=true first, then pass its short-lived confirm_token with "
+        "dry_run=false. Active leases, running or pending dispatches block discard; uncommitted or "
+        "unmerged work is reported as a warning. A discarded worktree cannot be recreated by an old dispatch."
+    ),
+    meta=APP_ONLY_META,
+    annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
+)
+def discard_monitor_worktree(
+    dispatch_id: Annotated[str, Field(description="Monitor dispatch ID that owns the managed worktree.")],
+    conversation_id: Annotated[
+        str, Field(description="Current Antigravity conversation ID that scopes this call.")
+    ] = "",
+    dry_run: Annotated[
+        bool, Field(description="True previews without deleting anything; False requires a confirm_token.")
+    ] = True,
+    confirm_token: Annotated[
+        str, Field(description="Short-lived token from the matching dry_run preview. Empty when previewing.")
+    ] = "",
+) -> CallToolResult:
+    try:
+        receipt = worktree_ops.discard_monitor_worktree(dispatch_id, conversation_id,
+                                                        dry_run=dry_run, confirm_token=confirm_token)
+        text = ((localize("可以清理") if receipt.get("can_discard") else localize("当前不可清理"))
+                if dry_run else localize("已清理工作副本"))
+        return CallToolResult(content=[TextContent(type="text", text=text)],
+                              structuredContent={"worktree_receipt": receipt})
+    except (ValueError, OSError, sqlite3.Error) as exc:
+        return CallToolResult(content=[TextContent(type="text", text=str(exc))],
+                              structuredContent={"error": str(exc),
+                                                 "code": getattr(exc, "code", "worktree_failed")},
+                              isError=True)
+
+
+WORKTREE_DIFF_TOOL = worktree_diff.TOOL_NAME
+if len("mcp_antigravity-codex-monitor_monitor_" + WORKTREE_DIFF_TOOL) > 64:
+    raise ValueError("Monitor worktree diff tool exceeds the host name limit")
+
+
+@mcp.tool(
+    name=WORKTREE_DIFF_TOOL,
+    title="审阅完整 Diff / Review full diff",
+    description=(
+        "Panel-UI-only tool (visibility=['app']). Load the complete, structured Git worktree diff for "
+        "one dispatch on demand. Covers committed, staged, unstaged and untracked text files against "
+        "the worktree base commit, with per-hunk old/new line numbers, binary and truncation flags. "
+        "The result carries a deterministic diff_revision: reload it before submitting inline review "
+        "comments so stale anchors are visible. Never included in polling payloads."
+    ),
+    meta=APP_ONLY_META,
+    annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+)
+def get_worktree_diff(
+    dispatch_id: Annotated[str, Field(description="Monitor dispatch ID whose worktree should be reviewed.")],
+    conversation_id: Annotated[
+        str, Field(description="Current Antigravity conversation ID that scopes this call.")
+    ] = "",
+) -> CallToolResult:
+    try:
+        result = worktree_diff.worktree_diff(dispatch_id, conversation_id)
+        files = len(result["files"])
+        text = localize("{0} 个文件", files) + (localize("（Diff 已截断）") if result["truncated"] else "")
+        return CallToolResult(content=[TextContent(type="text", text=text)],
+                              structuredContent={"worktree_diff": result})
+    except (ValueError, OSError, sqlite3.Error) as exc:
+        return CallToolResult(content=[TextContent(type="text", text=str(exc))],
+                              structuredContent={"error": str(exc),
+                                                 "code": getattr(exc, "code", "worktree_diff_failed")},
+                              isError=True)
 
 
 QUESTION_REPLY_TOOL = "reply_to_monitor_question"

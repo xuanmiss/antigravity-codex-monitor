@@ -8,6 +8,8 @@ import dsh_control
 import workspace_names
 import legacy_dispatch
 import run_models
+import worktree_diff
+import worktree_ops
 from rollout_compat import is_user_context, legacy_item, message_text
 from state_payload import _fit_state, event_page, turn_text_page, MAX_PAYLOAD_BYTES
 
@@ -1437,15 +1439,17 @@ class DashboardHandler(BaseHTTPRequestHandler):
                   "/api/dispatch/continue": "continue", "/api/dispatch/steer": "steer",
                   "/api/dispatch/handoff": "handoff",
                   "/api/dispatch/question/reply": "question_reply",
+                  "/api/worktree/merge": "worktree_merge", "/api/worktree/discard": "worktree_discard",
                   "/api/update/install": "update", "/api/update/dismiss": "update"}.get(self.path)
         reply_action = action in ("continue", "question_reply", "steer", "handoff")
+        json_error = reply_action or action in ("worktree_merge", "worktree_discard")
         if not action:
             self.send_error(404)
             return
         if (self.headers.get("Origin") != "http://" + self.headers["Host"]
                 or self.headers.get("X-Monitor-Action") != action
                 or self.headers.get_content_type() != "application/json"):
-            if reply_action:
+            if json_error:
                 self.update_json({"error": localize("请求来源、动作或内容类型无效"), "code": "forbidden", "conflicts": []}, 403)
             else:
                 self.send_error(403)
@@ -1508,6 +1512,17 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     followup_mode=data.get("followup_mode", ""))
                 result = {"dispatch_receipt": receipt,
                           "followup_artifact": receipt_filename(receipt["dispatch_id"]), "requested": True}
+            elif action in ("worktree_merge", "worktree_discard"):
+                dispatch = routing.identity(data.get("dispatch_id"))
+                with routing.connection() as db:
+                    owner = db.execute("SELECT conversation FROM jobs WHERE id=?", (dispatch,)).fetchone() if db else None
+                if not owner or data.get("conversation_id", owner[0]) != owner[0]:
+                    raise ValueError(localize("当前对话找不到该派单"))
+                operation = (worktree_ops.merge_monitor_worktree if action == "worktree_merge"
+                             else worktree_ops.discard_monitor_worktree)
+                receipt = operation(dispatch, owner[0], dry_run=bool(data.get("dry_run", True)),
+                                    confirm_token=data.get("confirm_token", ""))
+                result = {"worktree_receipt": receipt, "requested": True}
             elif action == "stop":
                 result = stop_dispatch(data.get("dispatch_id"), data.get("run_token"), "")
             elif action == "delete":
@@ -1519,7 +1534,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 result = updates.update_result(updates.monitor.acknowledge, data.get("from_version"), data.get("to_version"))
         except (OSError, ValueError, sqlite3.Error) as exc:
             result = {"error": str(exc)}
-            if reply_action:
+            if json_error:
                 result.update(code=getattr(exc, "code", action + "_failed"), conflicts=getattr(exc, "conflicts", []))
         self.update_json(result)
 
@@ -1528,7 +1543,23 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if url.path == "/api/update":
             self.update_json(updates.update_result(updates.monitor.check, parse_qs(url.query).get('manual') == ['1']))
             return
-        if url.path in ("/api/state", "/api/history", "/api/text"):
+        if url.path == "/api/worktree/diff":
+            # A cross-origin read must not be able to exfiltrate repository contents.
+            origin = self.headers.get("Origin")
+            if origin and origin != "http://" + self.headers["Host"]:
+                self.update_json({"error": localize("请求来源无效"), "code": "forbidden"}, 403)
+                return
+            opts = parse_qs(url.query, keep_blank_values=True)
+            get = lambda key: opts.get(key, [""])[0]
+            try:
+                data = worktree_diff.worktree_diff(get("dispatch_id")[:128], get("conversation_id")[:128])
+            except (ValueError, OSError, sqlite3.Error) as exc:
+                self.update_json({"error": str(exc),
+                                  "code": getattr(exc, "code", "worktree_diff_failed")}, 400)
+                return
+            body = json.dumps({"worktree_diff": data}, ensure_ascii=False).encode("utf-8")
+            content_type = "application/json; charset=utf-8"
+        elif url.path in ("/api/state", "/api/history", "/api/text"):
             opts = parse_qs(url.query, keep_blank_values=True)
             get = lambda key: opts.get(key, [""])[0]
             query = get("query")[:240]
