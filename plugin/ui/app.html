@@ -2327,6 +2327,27 @@ html[lang="en"] #model-settings[data-executor="dsh"] {
 /* Right-side split Diff drawer */
 @media (min-width: 960px) {
   .shell.diff-open { grid-template-columns: 248px minmax(340px, 1fr) 6px var(--diff-width, 44%); }
+  .shell.diff-open .chat-header:has(.route-control:not([hidden])) {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px;
+    padding-inline: 12px; min-width: 0;
+  }
+  .shell.diff-open .chat-header .route-control,
+  .shell.diff-open .chat-header .route-control:not(.model-only):has(.route-settings button:not([hidden])) {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+    min-width: 0; max-width: 100%; margin-right: 0;
+  }
+  .shell.diff-open .chat-header .route-control::after,
+  .shell.diff-open .chat-header .route-label { display: none; }
+  .shell.diff-open .chat-header .route-options button { padding: 4px 8px; }
+  .shell.diff-open .chat-header .thread-meta:not(:empty) { flex: 1 1 180px; min-width: 0; }
+  .shell.diff-open .chat-header .header-controls {
+    flex: 0 1 auto; flex-wrap: wrap; justify-content: flex-start;
+    margin-left: 0; max-width: 100%;
+  }
+  .shell.diff-open .header-controls .follow-long { display: none; }
+}
+@media (min-width: 960px) and (max-width: 1280px) {
+  .shell.diff-open { grid-template-columns: 204px minmax(360px, 1fr) 6px var(--diff-width, 42%); }
 }
 .diff-resizer {
   position: relative; width: 6px; min-width: 6px; cursor: col-resize; touch-action: none;
