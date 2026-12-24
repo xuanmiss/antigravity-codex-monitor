@@ -765,6 +765,45 @@ class ClaudeUnitTests(unittest.TestCase):
                 server.shutdown()
                 thread.join()
 
+    def test_merge_sessions_groups_claude_continuations_without_dsh_logic(self):
+        import dsh_context
+        cwd = str(self.workdir)
+        with routing.connection(True) as db:
+            for did, parent, started, updated, status, model, total, effort, prompt in (
+                ("claude-t1", None, 1000, 2000, "completed", "claude-sonnet-4-6", 15, "high", "first"),
+                ("claude-t2", "claude-t1", 3000, 4000, "failed", "claude-opus-4-6", 25, "low", "second"),
+            ):
+                trace = {
+                    "session_id": "claude-grouped", "workdir": cwd, "model": model,
+                    "effort": effort, "final_message": prompt + " answer",
+                    "tokens": {"scope": "turn", "input": total - 5, "output": 5, "total": total},
+                    "events": [{"kind": "commentary", "ts": "", "started_ms": started, "text": prompt}],
+                }
+                db.execute("""INSERT INTO jobs(id,conversation,executor,parent_dispatch_id,prompt,cwd,mode,effort,
+                    resume,status,created,started,updated,ended_ms,native_session_id,trace,attempt_id)
+                    VALUES (?,'chat-group','claude',?,?,?,'read-only',?,'claude-grouped', ?, ?,?,?,?,?,?,?)""",
+                    (did, parent, prompt, cwd, effort, status, started - 10, started, updated,
+                     updated, "claude-grouped", json.dumps(trace), "attempt"))
+        with patch.object(dsh_context, "merge", side_effect=AssertionError("DSH merge used for Claude")), \
+                patch.object(dsh_context, "fields", side_effect=AssertionError("DSH fields used for Claude")):
+            sessions = []
+            routing.merge_sessions(sessions, 10, (), lambda value: ("project", value, "project", False),
+                                   lambda value: f"t:{value}", "chat-group")
+        self.assertEqual(len(sessions), 1)
+        merged = sessions[0]
+        self.assertEqual(merged["session_id"], "claude-grouped")
+        self.assertEqual(merged["executor"], "claude")
+        self.assertEqual(merged["direction"], "ag_to_claude")
+        self.assertEqual(merged["dispatch_ids"], ["claude-t1", "claude-t2"])
+        self.assertEqual([turn["dispatch_id"] for turn in merged["turns"]], ["claude-t1", "claude-t2"])
+        self.assertEqual(merged["status"], "failed")
+        self.assertEqual(merged["model"], "claude-opus-4-6")
+        self.assertEqual(merged["effort"], "low")
+        self.assertEqual(merged["turns"][0]["tokens"]["total"], 15)
+        self.assertEqual(merged["turns"][1]["tokens"]["total"], 25)
+        self.assertEqual(merged["turns"][1]["status"], "failed")
+        self.assertEqual(merged["updated_ms"], 4000)
+
     def test_end_to_end_dispatch_resume_question_cancel_and_delete(self):
         args_log = self.root / "args.json"
         with patch.dict(os.environ, {"FAKE_CLAUDE_ARGS_LOG": str(args_log), "FAKE_CLAUDE_SID": "claude-sess-e2e"}):
@@ -805,16 +844,18 @@ class ClaudeUnitTests(unittest.TestCase):
 
             # Verify dashboard state + model/effort labels
             state = dashboard_server.build_state(limit=10, conversation="conv-1")
-            self.assertEqual(len(state["sessions"]), 2)
-            by_id = {s["session_id"]: s for s in state["sessions"]}
-            self.assertEqual(set(by_id), {"disp-1", "disp-2"})
-            s1, s2 = by_id["disp-1"], by_id["disp-2"]
-            self.assertEqual(s1["executor"], "claude")
-            self.assertEqual(s1["direction"], "ag_to_claude")
-            self.assertEqual(s1["turns"][0]["effort"], "max")
-            self.assertEqual(s1["turns"][0]["tokens"]["total"], 200)
-            self.assertEqual(s2["turns"][0]["effort"], "low")
-            self.assertTrue(s2["turns"][0]["pending_questions"])
+            self.assertEqual(len(state["sessions"]), 1)
+            session = state["sessions"][0]
+            self.assertEqual(session["session_id"], "claude-sess-e2e")
+            self.assertEqual(session["dispatch_ids"], ["disp-1", "disp-2"])
+            self.assertEqual(session["executor"], "claude")
+            self.assertEqual(session["direction"], "ag_to_claude")
+            self.assertEqual([turn["dispatch_id"] for turn in session["turns"]], ["disp-1", "disp-2"])
+            s1, s2 = session["turns"]
+            self.assertEqual(s1["effort"], "max")
+            self.assertEqual(s1["tokens"]["total"], 200)
+            self.assertEqual(s2["effort"], "low")
+            self.assertTrue(s2["pending_questions"])
 
             # Verify Claude handoff preserves prior prompt/reply and sets handoff_from
             with routing.connection() as db:

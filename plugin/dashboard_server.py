@@ -2025,10 +2025,16 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     owner = db.execute("SELECT conversation FROM jobs WHERE id=?", (dispatch,)).fetchone() if db else None
                 if not owner or data.get("conversation_id", owner[0]) != owner[0]:
                     raise ValueError(localize("当前对话找不到该派单"))
-                operation = (worktree_ops.merge_monitor_worktree if action == "worktree_merge"
-                             else worktree_ops.discard_monitor_worktree)
-                receipt = operation(dispatch, owner[0], dry_run=bool(data.get("dry_run", True)),
-                                    confirm_token=data.get("confirm_token", ""))
+                if action == "worktree_merge":
+                    receipt = worktree_ops.merge_monitor_worktree(
+                        dispatch, owner[0], dry_run=bool(data.get("dry_run", True)),
+                        confirm_token=data.get("confirm_token", ""),
+                        commit_uncommitted=bool(data.get("commit_uncommitted", False)),
+                        commit_message=str(data.get("commit_message") or ""))
+                else:
+                    receipt = worktree_ops.discard_monitor_worktree(
+                        dispatch, owner[0], dry_run=bool(data.get("dry_run", True)),
+                        confirm_token=data.get("confirm_token", ""))
                 result = {"worktree_receipt": receipt, "requested": True}
             elif action == "stop":
                 result = stop_dispatch(data.get("dispatch_id"), data.get("run_token"), "")

@@ -22,6 +22,7 @@ from pathlib import Path
 import re
 import shutil
 import sqlite3
+import stat
 import time
 
 from monitor_language import localize
@@ -190,7 +191,7 @@ def _sign(payload):
     return _b64(raw) + "." + _b64(signature)
 
 
-def _issue_token(op, conversation, target, source_branch, source_head, worktree_head):
+def _issue_token(op, conversation, target, source_branch, source_head, worktree_head, **extra):
     expires = _now_ms() + TOKEN_TTL_MS
     payload = {
         "op": op,
@@ -201,6 +202,7 @@ def _issue_token(op, conversation, target, source_branch, source_head, worktree_
         "worktree_head": worktree_head or "",
         "expires_ms": expires,
     }
+    payload.update(extra)
     return _sign(payload), expires
 
 
@@ -281,6 +283,98 @@ def _dirty(repo, *, untracked=True):
             value = value.split(" -> ", 1)[1]
         paths.append(value.strip())
     return paths
+
+
+def _status_records(repo):
+    """Parse ``git status --porcelain=v1 -z`` including rename/copy sources."""
+    result = _git(repo, "status", "--porcelain=v1", "-z", "--untracked-files=all")
+    if result.returncode != 0:
+        return None
+    fields = result.stdout.split(b"\0")
+    records = []
+    index = 0
+    while index < len(fields):
+        item = fields[index]
+        index += 1
+        if not item:
+            continue
+        code = item[:2]
+        path = item[3:] if len(item) > 3 else b""
+        original = b""
+        if b"R" in code or b"C" in code:
+            if index < len(fields) and fields[index]:
+                original = fields[index]
+                index += 1
+        records.append((code, path, original))
+    return records
+
+
+def _uncommitted_files(target):
+    records = _status_records(target)
+    if records is None:
+        return []
+    return [os.fsdecode(path) for _, path, _ in records if path]
+
+
+def _dirty_signature(target):
+    """Deterministic digest of dirty paths, contents metadata and statuses."""
+    records = _status_records(target)
+    if not records:
+        return ""
+    entries = []
+    for code, path, original in records:
+        parts = [code]
+        for value in (path, original):
+            if not value:
+                continue
+            parts.append(value)
+            full = target / os.fsdecode(value)
+            try:
+                info = full.lstat()
+            except OSError:
+                parts.append(b"missing")
+                continue
+            if stat.S_ISLNK(info.st_mode):
+                parts.append(b"symlink:%d:%d" % (info.st_size, info.st_mtime_ns))
+            elif stat.S_ISREG(info.st_mode):
+                parts.append(b"file:%d:%d" % (info.st_size, info.st_mtime_ns))
+            else:
+                parts.append(b"other:%d:%d" % (info.st_size, info.st_mtime_ns))
+        entries.append(b"\0".join(parts))
+    if not entries:
+        return ""
+    digest = hashlib.sha256()
+    for entry in sorted(entries):
+        digest.update(entry)
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
+def _git_identity_args(repo):
+    args = []
+    for key, fallback in (("user.name", "Monitor"), ("user.email", "monitor@local.invalid")):
+        result = _git(repo, "config", "--get", key)
+        if result.returncode != 0 or not result.stdout.strip():
+            args.extend(["-c", f"{key}={fallback}"])
+    return args
+
+
+def _commit_worktree_changes(target, message):
+    added = _git(target, "add", "-A")
+    if added.returncode != 0:
+        detail = added.stderr.decode("utf-8", "replace").strip()
+        raise WorktreeOperationError(
+            (detail + localize("；") if detail else "")
+            + localize("提交工作副本改动失败，工作副本已保留，请处理后重试。"),
+            "commit_failed")
+    committed = _git(target, *_git_identity_args(target), "commit", "-m", message)
+    if committed.returncode != 0:
+        detail = (committed.stderr.decode("utf-8", "replace").strip()
+                  or committed.stdout.decode("utf-8", "replace").strip())
+        raise WorktreeOperationError(
+            (detail + localize("；") if detail else "")
+            + localize("提交工作副本改动失败，工作副本已保留，请处理后重试。"),
+            "commit_failed")
 
 
 def _merge_in_progress(repo):
@@ -604,7 +698,8 @@ def _merge_state(target, trace=None):
 # Merge
 # --------------------------------------------------------------------------- #
 
-def merge_monitor_worktree(dispatch_id, conversation_id="", dry_run=True, confirm_token=""):
+def merge_monitor_worktree(dispatch_id, conversation_id="", dry_run=True, confirm_token="",
+                           commit_uncommitted=False, commit_message=""):
     """Preview or confirm a fast-forward/three-way merge of a managed worktree."""
     with routing.connection() as db:
         row, conversation, target, trace = _job_worktree(dispatch_id, conversation_id, db)
@@ -622,8 +717,15 @@ def merge_monitor_worktree(dispatch_id, conversation_id="", dry_run=True, confir
     ahead = _ahead(source, source_head, worktree_head) if source else 0
     dirty_source = _dirty(source) if source else None
     dirty_worktree = _dirty(target)
+    uncommitted_files = _uncommitted_files(target) if dirty_worktree else []
+    has_uncommitted = bool(uncommitted_files)
+    dirty_sig = _dirty_signature(target) if target.exists() else ""
+    normalized_message = (commit_message or "").strip()
+    requested_commit = bool(commit_uncommitted)
     conflicts = _conflicts(source, source_head, worktree_head) if source and worktree_head else []
 
+    worktree_dirty_reason = ""
+    ahead_reason = localize("工作副本没有待合入的提交")
     reasons = []
     if source is None:
         reasons.append(localize("找不到工作副本的源 Git 项目"))
@@ -640,9 +742,11 @@ def merge_monitor_worktree(dispatch_id, conversation_id="", dry_run=True, confir
     if dirty_worktree is None:
         reasons.append(localize("无法读取工作副本状态"))
     elif dirty_worktree:
-        reasons.append(localize("工作副本有未提交改动（{0} 个文件）", len(dirty_worktree)))
-    if ahead <= 0:
-        reasons.append(localize("工作副本没有待合入的提交"))
+        worktree_dirty_reason = localize("工作副本有未提交改动（{0} 个文件）", len(dirty_worktree))
+        if not requested_commit:
+            reasons.append(worktree_dirty_reason)
+    if ahead <= 0 and not (requested_commit and has_uncommitted):
+        reasons.append(ahead_reason)
     if conflicts:
         reasons.append(localize("合并预览检测到冲突：{0}", localize("、").join(conflicts[:5])))
     if reservation:
@@ -654,8 +758,12 @@ def merge_monitor_worktree(dispatch_id, conversation_id="", dry_run=True, confir
     if disposition and disposition["status"] == "discarded":
         reasons.append(localize("该工作副本已被丢弃"))
 
+    can_commit_and_merge = bool(has_uncommitted and not any(
+        reason not in (worktree_dirty_reason, ahead_reason) for reason in reasons))
     ready = not reasons
-    token, expires = (_issue_token(MERGE, conversation, target, branch, source_head, worktree_head)
+    token, expires = (_issue_token(MERGE, conversation, target, branch, source_head, worktree_head,
+                                   commit_uncommitted=requested_commit, dirty_sig=dirty_sig,
+                                   commit_message=normalized_message)
                       if ready else ("", 0))
     preview = {
         "ready": ready,
@@ -667,6 +775,9 @@ def merge_monitor_worktree(dispatch_id, conversation_id="", dry_run=True, confir
         "worktree_head": worktree_head,
         "ahead_commits": ahead,
         "diffstat": _diffstat(source, source_head, worktree_head) if source else "",
+        "uncommitted_files": uncommitted_files,
+        "has_uncommitted": has_uncommitted,
+        "can_commit_and_merge": can_commit_and_merge,
         "confirm_token": token,
         "expires_at_ms": expires,
     }
@@ -676,8 +787,12 @@ def merge_monitor_worktree(dispatch_id, conversation_id="", dry_run=True, confir
     payload = _decode_token(confirm_token, MERGE, conversation, target)
     if not ready:
         raise WorktreeOperationError(preview["reason"] or localize("当前状态不可合并"), "not_ready")
+    current_dirty_sig = _dirty_signature(target) if target.exists() else ""
     if (payload.get("source_head") != source_head or payload.get("worktree_head") != worktree_head
-            or payload.get("source_branch") != branch):
+            or payload.get("source_branch") != branch
+            or bool(payload.get("commit_uncommitted", False)) != requested_commit
+            or payload.get("commit_message", "") != normalized_message
+            or payload.get("dirty_sig", "") != current_dirty_sig):
         raise WorktreeOperationError(localize("工作副本或源分支已变化，请重新预览后再确认。"), "stale_worktree")
 
     _reserve(MERGE, conversation, key, confirm_token)
@@ -685,9 +800,10 @@ def merge_monitor_worktree(dispatch_id, conversation_id="", dry_run=True, confir
         # Re-verify after the reservation is committed; another dispatch can no
         # longer enter this worktree, but Git state may still have changed.
         current = _merge_state(target, trace)
+        current_dirty_sig = _dirty_signature(target) if target.exists() else ""
         if (current["source"] != source or current["source_branch"] != branch
                 or current["source_head"] != source_head or current["worktree_head"] != worktree_head
-                or _dirty(source) or _dirty(target)):
+                or _dirty(source) or current_dirty_sig != payload.get("dirty_sig", "")):
             raise WorktreeOperationError(localize("工作副本或源分支已变化，请重新预览后再确认。"), "stale_worktree")
         with routing.connection() as db:
             leases = _active_leases(db, target)
@@ -695,6 +811,16 @@ def merge_monitor_worktree(dispatch_id, conversation_id="", dry_run=True, confir
         if leases or running:
             raise WorktreeOperationError(
                 localize("仍有活跃任务占用该工作副本，请等待任务结束后重试。"), "worktree_busy")
+
+        committed_uncommitted = False
+        if requested_commit and _uncommitted_files(target):
+            message = normalized_message or f"chore: commit worktree changes ({row['id']})"
+            _commit_worktree_changes(target, message)
+            committed_uncommitted = True
+            worktree_head = _revision(target)
+            ahead = _ahead(source, source_head, worktree_head) if source else 0
+            if not worktree_head or ahead <= 0:
+                raise WorktreeOperationError(localize("工作副本没有待合入的提交"), "commit_failed")
 
         fast_forward = _is_ancestor(source, source_head, worktree_head)
         args = ["merge", "--ff-only", worktree_head] if fast_forward else ["merge", "--no-ff", "--no-edit", worktree_head]
@@ -710,11 +836,13 @@ def merge_monitor_worktree(dispatch_id, conversation_id="", dry_run=True, confir
     except Exception:
         _clear_reservation(key)
         raise
-    _clear_reservation(key, status="merged", conversation=conversation,
-                       detail={"source_repo": str(source), "source_branch": branch,
-                               "source_head": new_head, "worktree_head": worktree_head,
-                               "fast_forward": fast_forward})
-    return {
+    detail = {"source_repo": str(source), "source_branch": branch,
+              "source_head": new_head, "worktree_head": worktree_head,
+              "fast_forward": fast_forward, "committed_uncommitted": committed_uncommitted}
+    if committed_uncommitted:
+        detail["commit_head"] = worktree_head
+    _clear_reservation(key, status="merged", conversation=conversation, detail=detail)
+    receipt = {
         "merged": True,
         "worktree_path": str(target),
         "source_repo": str(source),
@@ -722,7 +850,11 @@ def merge_monitor_worktree(dispatch_id, conversation_id="", dry_run=True, confir
         "source_head": new_head,
         "worktree_head": worktree_head,
         "fast_forward": fast_forward,
+        "committed_uncommitted": committed_uncommitted,
     }
+    if committed_uncommitted:
+        receipt["commit_head"] = worktree_head
+    return receipt
 
 
 # --------------------------------------------------------------------------- #
@@ -783,7 +915,9 @@ def discard_monitor_worktree(dispatch_id, conversation_id="", dry_run=True, conf
             warnings.append(localize("同一对话的 {0} 派单 {1} 引用了该工作副本",
                                      ref["executor"], ref["dispatch_id"]))
     can_discard = not blockers
-    token, expires = (_issue_token(DISCARD, conversation, target, branch, source_head, worktree_head)
+    dirty_sig = _dirty_signature(target) if target.exists() else ""
+    token, expires = (_issue_token(DISCARD, conversation, target, branch, source_head, worktree_head,
+                                   dirty_sig=dirty_sig)
                       if can_discard else ("", 0))
     preview = {
         "can_discard": can_discard,
@@ -823,7 +957,7 @@ def discard_monitor_worktree(dispatch_id, conversation_id="", dry_run=True, conf
         if leases or running or pending:
             raise WorktreeOperationError(
                 localize("仍有活跃或待启动任务占用该工作副本，请稍后重试。"), "worktree_busy")
-        if target.exists() and _dirty(target):
+        if target.exists() and _dirty_signature(target) != payload.get("dirty_sig", ""):
             raise WorktreeOperationError(
                 localize("工作副本出现了新的未提交改动，请重新预览后再确认。"), "stale_worktree")
         _remove_worktree(source, target)

@@ -441,6 +441,7 @@
   "工作副本或源分支已变化，请重新预览后再确认。": "The worktree or source branch changed. Preview again before confirming.",
   "仍有活跃任务占用该工作副本，请等待任务结束后重试。": "Active tasks still use this worktree. Wait for them to finish and retry.",
   "合并失败，工作副本与提交已保留，请处理后重试。": "The merge failed; the worktree and commits were preserved. Resolve the problem and retry.",
+  "提交工作副本改动失败，工作副本已保留，请处理后重试。": "Failed to commit worktree changes; the worktree was preserved. Resolve the problem and retry.",
   "该工作副本正在{0}": "This worktree is being {0}.",
   "仍有活跃任务租用该工作副本：{0}": "Active tasks still lease this worktree: {0}",
   "仍有运行中的任务引用该工作副本：{0}": "Running tasks still reference this worktree: {0}",

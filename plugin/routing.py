@@ -2937,7 +2937,7 @@ def merge_sessions(sessions, limit, requested, repo_identity, format_time, conve
             s["conversation_id"] = s["turns"][-1]["conversation_id"]
             if "status" in s["turns"][-1]:
                 s["status"] = s["turns"][-1]["status"]
-    dsh_groups = {}
+    groups = {}
     for did, row in rows.items():
         if did in ids:
             continue
@@ -2961,32 +2961,35 @@ def merge_sessions(sessions, limit, requested, repo_identity, format_time, conve
         turn.update(turn_worker_fields(row, trace))
         turn.update(continuation[did])
         turn.update(run_models.labels(row, trace))
-        dsh_sid = continuation[did]["native_session_id"] if row["executor"] == "dsh" else ""
-        if dsh_sid:
-            dsh_groups.setdefault((row["conversation"], dsh_sid), []).append((did, row, turn))
+        session_sid = continuation[did]["native_session_id"]
+        if session_sid and row["executor"] in ("dsh", "claude"):
+            groups.setdefault((row["conversation"], row["executor"], session_sid), []).append((did, row, turn))
             continue
         sessions.append(dict(session_id=did, dispatch_ids=[did], direction="ag_to_" + row["executor"], conversation_id=row["conversation"], executor=row["executor"],
                              cwd=cwd, project=project, project_root=project_root, project_key=project_key,
                              model=turn["model"], effort=turn["effort"], updated_ms=started if status == "running" else updated,
                              updated_fmt=format_time(updated), status=status, turns=[turn], tokens_used=0))
-    for (_, sid), group in dsh_groups.items():
+    for (_, executor, sid), group in groups.items():
         group.sort(key=lambda item: (item[1]["started"] or 0, item[1]["created"] or 0, item[0]))
-        dsh_context.merge(group,sid,traces)
+        if executor == "dsh":
+            dsh_context.merge(group, sid, traces)
         last_did, last_row, last_turn = group[-1]
-        status = "running" if any(turn["status"] == "running" or turn.get("dsh_external_running")
-                                  for _, _, turn in group) else last_turn["status"]
+        status = ("running" if any(turn["status"] == "running"
+                                  or (executor == "dsh" and turn.get("dsh_external_running"))
+                                  for _, _, turn in group) else last_turn["status"])
         max_updated = max(row["updated"] for _, row, _ in group)
-        for _, _, native_turn in group:
-            if native_turn.get("dsh_external"):
-                latest = native_turn["dsh_external"][-1]
-                max_updated = max(max_updated,latest.get("updated",latest["time"]))
+        if executor == "dsh":
+            for _, _, native_turn in group:
+                if native_turn.get("dsh_external"):
+                    latest = native_turn["dsh_external"][-1]
+                    max_updated = max(max_updated, latest.get("updated", latest["time"]))
         updated_ms = last_row["started"] if last_row["status"] == "running" else max_updated
         cwd = last_turn["cwd"]
         project_key, project_root, project, _ = repo_identity(cwd)
         model = last_turn["model"] or next((turn["model"] for _, _, turn in reversed(group) if turn.get("model")), "")
         effort = last_turn["effort"] or next((turn["effort"] for _, _, turn in reversed(group) if turn.get("effort")), "")
-        sessions.append(dict(session_id=sid, dispatch_ids=[did for did, _, _ in group], direction="ag_to_dsh",
-                             conversation_id=last_row["conversation"], executor="dsh", cwd=cwd, project=project,
+        sessions.append(dict(session_id=sid, dispatch_ids=[did for did, _, _ in group], direction="ag_to_" + executor,
+                             conversation_id=last_row["conversation"], executor=executor, cwd=cwd, project=project,
                              project_root=project_root, project_key=project_key, model=model, effort=effort,
                              updated_ms=updated_ms, updated_fmt=format_time(max_updated), status=status,
                              turns=[turn for _, _, turn in group], tokens_used=0))

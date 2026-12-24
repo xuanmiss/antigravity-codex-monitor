@@ -1526,6 +1526,81 @@ class DispatchTests(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("git"), "requires Git")
 class GitWorkspaceTests(unittest.TestCase):
+    def test_worktree_include_bootstraps_ignored_files_safely(self):
+        git = dispatch_workspace.git
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, CODEX_HOME=tmp, GIT_CONFIG_COUNT="0",
+                ANTIGRAVITY_SCRATCH_DIR=str(Path(tmp) / "scratch"), GIT_CONFIG_GLOBAL=os.devnull):
+            root = Path(tmp).resolve()
+            repo = root / "repo"
+            repo.mkdir()
+            git(repo, "init", "-q")
+            (repo / ".gitignore").write_text("*.secret\nsecrets/\n", encoding="utf-8")
+            (repo / ".worktreeinclude").write_text("# comment\n\n*.secret\r\nsecrets/cfg.txt\n", encoding="utf-8")
+            (repo / "tracked.txt").write_text("tracked", encoding="utf-8")
+            (repo / "ignored.secret").write_text("secret", encoding="utf-8")
+            (repo / "secrets").mkdir()
+            (repo / "secrets/cfg.txt").write_text("cfg", encoding="utf-8")
+            git(repo, "add", ".gitignore", "tracked.txt")
+            git(repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "base")
+
+            dest = root / "dest"
+            dest.mkdir()
+            (dest / "ignored.secret").write_text("existing", encoding="utf-8")
+            copied = dispatch_workspace.copy_worktree_includes(repo, dest)
+            self.assertEqual(copied, ["secrets/cfg.txt"])
+            self.assertEqual((dest / "secrets/cfg.txt").read_text(encoding="utf-8"), "cfg")
+            self.assertEqual((dest / "ignored.secret").read_text(encoding="utf-8"), "existing")
+
+            job = dict(id="include", conversation="include-chat", cwd=str(repo), mode="write", resume="")
+            checkout = dispatch_workspace.working_directory(job)
+            self.assertEqual((checkout / "ignored.secret").read_text(encoding="utf-8"), "secret")
+            self.assertEqual((checkout / "secrets/cfg.txt").read_text(encoding="utf-8"), "cfg")
+
+            (repo / ".worktreeinclude").unlink()
+            fresh = root / "fresh"
+            fresh.mkdir()
+            self.assertEqual(dispatch_workspace.copy_worktree_includes(repo, fresh), [])
+
+            (repo / ".worktreeinclude").write_text("*.secret\n", encoding="utf-8")
+            big = repo / "big.secret"
+            with big.open("wb") as handle:
+                handle.truncate(16 * 1024 * 1024 + 1)
+            oversized = root / "oversized"
+            oversized.mkdir()
+            self.assertEqual(dispatch_workspace.copy_worktree_includes(repo, oversized), ["ignored.secret"])
+            self.assertFalse((oversized / "big.secret").exists())
+
+    def test_worktree_include_rejects_unsafe_paths_and_symlinks(self):
+        git = dispatch_workspace.git
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, CODEX_HOME=tmp, GIT_CONFIG_COUNT="0",
+                ANTIGRAVITY_SCRATCH_DIR=str(Path(tmp) / "scratch"), GIT_CONFIG_GLOBAL=os.devnull):
+            root = Path(tmp).resolve()
+            repo = root / "repo"
+            repo.mkdir()
+            git(repo, "init", "-q")
+            (repo / ".gitignore").write_text("*.secret\n", encoding="utf-8")
+            (repo / "target.txt").write_text("target", encoding="utf-8")
+            (repo / "real.secret").write_text("real", encoding="utf-8")
+            git(repo, "add", ".gitignore", "target.txt")
+            git(repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "base")
+            dest = root / "dest"
+            dest.mkdir()
+
+            for pattern in ("../outside.txt", ".git/config", str(root / "outside.txt")):
+                with self.subTest(pattern=pattern):
+                    (repo / ".worktreeinclude").write_text(pattern + "\n", encoding="utf-8")
+                    with self.assertRaises(ValueError):
+                        dispatch_workspace.copy_worktree_includes(repo, dest)
+
+            if hasattr(os, "symlink"):
+                try:
+                    (repo / "link.secret").symlink_to(repo / "target.txt")
+                except OSError as exc:
+                    self.skipTest(f"symlinks unavailable: {exc}")
+                (repo / ".worktreeinclude").write_text("link.secret\n", encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    dispatch_workspace.copy_worktree_includes(repo, dest)
+
     def test_parallel_write_isolates_all_executors(self):
         git = dispatch_workspace.git
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, CODEX_HOME=tmp, GIT_CONFIG_COUNT="0",

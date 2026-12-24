@@ -461,8 +461,9 @@ if len("mcp_antigravity-codex-monitor_monitor_" + DISCARD_WORKTREE_TOOL) > 64:
     description=(
         "Panel-UI-only tool (visibility=['app']). Preview or confirm merging a Monitor-managed worktree "
         "back into its source branch. Preview with dry_run=true first, then pass its short-lived "
-        "confirm_token with dry_run=false. The source must be a clean named branch and all worktree edits "
-        "must be committed. A failed merge preserves the worktree and commits for retry."
+        "confirm_token with dry_run=false. The source must be a clean named branch. Uncommitted "
+        "worktree edits block merge unless commit_uncommitted=true commits them first. A failed "
+        "merge preserves the worktree and commits for retry."
     ),
     meta=APP_ONLY_META,
     annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
@@ -478,10 +479,18 @@ def merge_monitor_worktree(
     confirm_token: Annotated[
         str, Field(description="Short-lived token from the matching dry_run preview. Empty when previewing.")
     ] = "",
+    commit_uncommitted: Annotated[
+        bool, Field(description="Commit pending worktree changes before merging.")
+    ] = False,
+    commit_message: Annotated[
+        str, Field(description="Optional commit message for commit_uncommitted. Empty uses a default message.")
+    ] = "",
 ) -> CallToolResult:
     try:
         receipt = worktree_ops.merge_monitor_worktree(dispatch_id, conversation_id,
-                                                      dry_run=dry_run, confirm_token=confirm_token)
+                                                      dry_run=dry_run, confirm_token=confirm_token,
+                                                      commit_uncommitted=commit_uncommitted,
+                                                      commit_message=commit_message)
         if dry_run:
             text = (localize("可以合并") if receipt.get("ready")
                     else (receipt.get("reason") or localize("当前不可合并")))

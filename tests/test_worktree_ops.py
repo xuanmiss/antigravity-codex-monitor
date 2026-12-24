@@ -215,6 +215,103 @@ class WorktreeOpsTests(unittest.TestCase):
         self.assertEqual((checkout / "src/base.txt").read_text(encoding="utf-8"), "worktree")
         self.assertEqual(self.reservations(checkout), [])
 
+    def test_merge_commit_uncommitted_commits_and_merges_dirty_worktree(self):
+        checkout = self.make_worktree()
+        self.write(checkout, "src/base.txt", "uncommitted")
+        self.write(checkout, "src/new.txt", "new file")
+        preview = worktree_ops.merge_monitor_worktree("source", "room")
+        self.assertFalse(preview["ready"])
+        self.assertEqual(sorted(preview["uncommitted_files"]), ["src/base.txt", "src/new.txt"])
+        self.assertTrue(preview["has_uncommitted"])
+        self.assertTrue(preview["can_commit_and_merge"])
+        self.assertIn("工作副本", preview["reason"])
+        self.assertEqual(preview["confirm_token"], "")
+        with self.assertRaises(worktree_ops.WorktreeOperationError) as caught:
+            worktree_ops.merge_monitor_worktree("source", "room", dry_run=False, confirm_token="")
+        self.assertEqual(caught.exception.code, "invalid_token")
+
+        preview = worktree_ops.merge_monitor_worktree("source", "room", commit_uncommitted=True,
+                                                      commit_message="  feat: saved work  ")
+        self.assertTrue(preview["ready"], preview)
+        self.assertTrue(preview["has_uncommitted"])
+        self.assertTrue(preview["can_commit_and_merge"])
+        receipt = worktree_ops.merge_monitor_worktree(
+            "source", "room", dry_run=False, confirm_token=preview["confirm_token"],
+            commit_uncommitted=True, commit_message="feat: saved work")
+        self.assertTrue(receipt["merged"])
+        self.assertTrue(receipt["committed_uncommitted"])
+        self.assertTrue(receipt["commit_head"])
+        self.assertEqual(receipt["worktree_head"], receipt["commit_head"])
+        self.assertEqual((self.project / "src/base.txt").read_text(encoding="utf-8"), "uncommitted")
+        self.assertEqual((self.project / "src/new.txt").read_text(encoding="utf-8"), "new file")
+        subject = workspace.git(self.project, "log", "-1", "--format=%s").stdout.decode().strip()
+        self.assertEqual(subject, "feat: saved work")
+
+    def test_merge_commit_uncommitted_defaults_identity_and_message(self):
+        checkout = self.make_worktree()
+        workspace.git(self.project, "config", "--unset", "user.name")
+        workspace.git(self.project, "config", "--unset", "user.email")
+        self.write(checkout, "src/base.txt", "dirty")
+        env = {key: value for key, value in os.environ.items()
+               if not key.startswith(("GIT_AUTHOR_", "GIT_COMMITTER_"))}
+        env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+        with patch.dict(os.environ, env, clear=True):
+            preview = worktree_ops.merge_monitor_worktree("source", "room", commit_uncommitted=True)
+            self.assertTrue(preview["ready"], preview)
+            receipt = worktree_ops.merge_monitor_worktree(
+                "source", "room", dry_run=False, confirm_token=preview["confirm_token"],
+                commit_uncommitted=True)
+        self.assertTrue(receipt["merged"])
+        self.assertTrue(receipt["committed_uncommitted"])
+        subject = workspace.git(self.project, "log", "-1", "--format=%s").stdout.decode().strip()
+        self.assertEqual(subject, "chore: commit worktree changes (source)")
+        author = workspace.git(self.project, "log", "-1", "--format=%an <%ae>").stdout.decode().strip()
+        self.assertEqual(author, "Monitor <monitor@local.invalid>")
+
+    def test_merge_commit_uncommitted_rejects_stale_and_tampered_preview(self):
+        checkout = self.make_worktree()
+        self.write(checkout, "src/base.txt", "one")
+        preview = worktree_ops.merge_monitor_worktree("source", "room", commit_uncommitted=True)
+        self.assertTrue(preview["ready"], preview)
+        self.write(checkout, "src/base.txt", "two changed")
+        with self.assertRaises(worktree_ops.WorktreeOperationError) as caught:
+            worktree_ops.merge_monitor_worktree("source", "room", dry_run=False,
+                                                confirm_token=preview["confirm_token"],
+                                                commit_uncommitted=True)
+        self.assertEqual(caught.exception.code, "stale_worktree")
+        self.assertEqual((self.project / "src/base.txt").read_text(encoding="utf-8"), "base")
+        self.assertTrue(checkout.exists())
+        self.assertEqual(self.reservations(checkout), [])
+
+        self.commit(checkout, "committed")
+        clean = worktree_ops.merge_monitor_worktree("source", "room", commit_uncommitted=True)
+        self.assertTrue(clean["ready"], clean)
+        with self.assertRaises(worktree_ops.WorktreeOperationError) as caught:
+            worktree_ops.merge_monitor_worktree("source", "room", dry_run=False,
+                                                confirm_token=clean["confirm_token"],
+                                                commit_uncommitted=False)
+        self.assertEqual(caught.exception.code, "stale_worktree")
+        self.assertEqual((self.project / "src/base.txt").read_text(encoding="utf-8"), "base")
+
+    def test_merge_commit_failure_preserves_source_repository(self):
+        checkout = self.make_worktree()
+        hook = self.project / ".git" / "hooks" / "pre-commit"
+        hook.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        hook.chmod(0o755)
+        self.write(checkout, "src/base.txt", "dirty")
+        before = workspace.git(self.project, "rev-parse", "HEAD").stdout.strip()
+        preview = worktree_ops.merge_monitor_worktree("source", "room", commit_uncommitted=True)
+        self.assertTrue(preview["ready"], preview)
+        with self.assertRaises(worktree_ops.WorktreeOperationError) as caught:
+            worktree_ops.merge_monitor_worktree("source", "room", dry_run=False,
+                                                confirm_token=preview["confirm_token"],
+                                                commit_uncommitted=True)
+        self.assertEqual(caught.exception.code, "commit_failed")
+        self.assertEqual(workspace.git(self.project, "rev-parse", "HEAD").stdout.strip(), before)
+        self.assertEqual((self.project / "src/base.txt").read_text(encoding="utf-8"), "base")
+        self.assertTrue(checkout.exists())
+        self.assertEqual(self.reservations(checkout), [])
+
     # -- discard ---------------------------------------------------------- #
     def test_reservation_blocks_dispatch_and_pending_jobs_block_discard(self):
         checkout = self.make_worktree()
@@ -251,6 +348,42 @@ class WorktreeOpsTests(unittest.TestCase):
         blocked = worktree_ops.discard_monitor_worktree("source", "room")
         self.assertFalse(blocked["can_discard"])
         self.assertTrue(any("正在运行" in warning or "运行中" in warning for warning in blocked["warnings"]))
+
+    def test_discard_allows_unchanged_dirty_worktree_and_rejects_dirty_changes(self):
+        checkout = self.make_worktree()
+        dirty = checkout / "src/base.txt"
+        dirty.write_text("dirty", encoding="utf-8")
+        preview = worktree_ops.discard_monitor_worktree("source", "room")
+        self.assertTrue(preview["can_discard"], preview)
+        self.assertTrue(any("未提交" in line for line in preview["warnings"]))
+        self.assertTrue(preview["confirm_token"])
+
+        dirty.write_text("dirty changed", encoding="utf-8")
+        with self.assertRaises(worktree_ops.WorktreeOperationError) as caught:
+            worktree_ops.discard_monitor_worktree("source", "room", dry_run=False,
+                                                  confirm_token=preview["confirm_token"])
+        self.assertEqual(caught.exception.code, "stale_worktree")
+        self.assertTrue(checkout.exists())
+        self.assertEqual(self.reservations(checkout), [])
+
+        preview = worktree_ops.discard_monitor_worktree("source", "room")
+        self.assertTrue(preview["can_discard"], preview)
+        info = dirty.stat()
+        os.utime(dirty, ns=(info.st_atime_ns, info.st_mtime_ns + 1_000_000_000))
+        with self.assertRaises(worktree_ops.WorktreeOperationError) as caught:
+            worktree_ops.discard_monitor_worktree("source", "room", dry_run=False,
+                                                  confirm_token=preview["confirm_token"])
+        self.assertEqual(caught.exception.code, "stale_worktree")
+        self.assertTrue(checkout.exists())
+        self.assertEqual(self.reservations(checkout), [])
+
+        preview = worktree_ops.discard_monitor_worktree("source", "room")
+        self.assertTrue(preview["can_discard"], preview)
+        receipt = worktree_ops.discard_monitor_worktree("source", "room", dry_run=False,
+                                                        confirm_token=preview["confirm_token"])
+        self.assertTrue(receipt["discarded"])
+        self.assertFalse(checkout.exists())
+        self.assertEqual(self.reservations(checkout), [])
 
     def test_discard_cleans_git_and_worktree_ledger_then_blocks_recreation(self):
         checkout = self.make_worktree()

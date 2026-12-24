@@ -353,6 +353,83 @@ def copy_project_files(repo, destination, scope, *, untracked_only=False):
             shutil.copy2(source, dest)
 
 
+WORKTREE_INCLUDE_MAX_BYTES = 16 * 1024 * 1024
+
+
+def copy_worktree_includes(repo, destination):
+    """Copy gitignored files named by ``.worktreeinclude`` into a fresh checkout.
+
+    Only regular, non-symlink files inside the repository are copied, existing
+    destination files are never overwritten, and files over 16 MiB are skipped.
+    """
+    repo = physical_path(repo)
+    destination = physical_path(destination)
+    include = repo / ".worktreeinclude"
+    try:
+        info = include.lstat()
+    except OSError:
+        return []
+    if not stat.S_ISREG(info.st_mode):
+        return []
+    try:
+        text = include.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    patterns = []
+    for line in text.splitlines():
+        pattern = line.strip()
+        if not pattern or pattern.startswith("#"):
+            continue
+        normalized = pattern.replace("\\", "/")
+        parts = [part for part in normalized.split("/") if part]
+        if (os.path.isabs(pattern) or re.match(r"^[A-Za-z]:[\\/]", pattern)
+                or pattern.startswith("\\\\") or ".." in parts
+                or any(part.lower() == ".git" for part in parts)):
+            raise ValueError(localize("Git 返回了无效的项目路径：{0}", pattern))
+        patterns.append(pattern)
+    if not patterns:
+        return []
+    result = git(repo, "ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--",
+                 *patterns, check=False)
+    if result.returncode != 0:
+        return []
+    copied = []
+    for entry in result.stdout.split(b"\0"):
+        if not entry or entry.endswith(b"/"):
+            continue
+        relative = Path(os.fsdecode(entry))
+        if (relative.is_absolute() or ".." in relative.parts
+                or any(part.lower() == ".git" for part in relative.parts)):
+            raise ValueError(localize("Git 返回了无效的项目路径：{0}", relative))
+        source = repo / relative
+        try:
+            source_info = source.lstat()
+        except OSError:
+            continue
+        if source.parent.resolve() != source.parent:
+            raise ValueError(localize("工作副本中的路径已重定向：{0}", relative))
+        if stat.S_ISLNK(source_info.st_mode):
+            raise ValueError(localize("工作副本中的路径已重定向：{0}", relative))
+        if not stat.S_ISREG(source_info.st_mode):
+            continue
+        if source_info.st_size > WORKTREE_INCLUDE_MAX_BYTES:
+            continue
+        target = destination / relative
+        if target.parent.resolve() != target.parent:
+            raise ValueError(localize("工作副本中的路径已重定向：{0}", relative))
+        try:
+            if not target.resolve().is_relative_to(destination):
+                raise ValueError(localize("工作副本中的路径已重定向：{0}", relative))
+        except (OSError, RuntimeError):
+            raise ValueError(localize("工作副本中的路径已重定向：{0}", relative)) from None
+        if os.path.lexists(target):
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
+        copied.append(relative.as_posix())
+    return copied
+
+
 def checkout_base(repo):
     # A worker can have committed its own changes since the checkout was created.
     history = git(repo, "reflog", "show", "--format=%H", "HEAD", check=False).stdout.splitlines()
@@ -568,6 +645,10 @@ def create_checkout(repo, target, scope=Path("."), *, committed_only=False):
             finally:
                 if stage.exists():
                     git(repo, "worktree", "remove", "--force", stage)
+        try:
+            copy_worktree_includes(repo, target)
+        except (OSError, ValueError):
+            pass
         return
     if committed_only:
         raise ValueError(localize("原仓库正在写入，无法仅用已提交的内容准备该目录。请等原地任务结束后重试。"))
@@ -587,6 +668,10 @@ def create_checkout(repo, target, scope=Path("."), *, committed_only=False):
         finally:
             if stage.exists():
                 git(repo, "worktree", "remove", "--force", stage)
+        try:
+            copy_worktree_includes(repo, target)
+        except (OSError, ValueError):
+            pass
 
 
 def prior_scopes(target, conversation):

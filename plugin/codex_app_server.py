@@ -354,9 +354,10 @@ class Turn:
                 if msg.get("result", {}).get("turnId") == self.turn:
                     routing.mark_steer_delivered(steer["steer_id"])
                     preview = steer["message"].strip().replace("\n", " ")[:180]
-                    self.trace["events"].append(dict(kind="commentary", ts="",
+                    stamp = routing.now_ms()
+                    self.trace["events"].append(dict(kind="commentary", ts="", started_ms=stamp,
                         text=localize("插队指令已送达：{0}", preview)))
-                    self.trace["last_event_ms"] = routing.now_ms()
+                    self.trace["last_event_ms"] = stamp
                     self.dirty = True
                     self.flush(force=True)
                 elif "error" in msg:
