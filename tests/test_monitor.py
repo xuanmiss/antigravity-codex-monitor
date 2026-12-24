@@ -2371,12 +2371,12 @@ function session(session_id, project, turns) {
   const pickerPanel = fixture({controls: true});
   pickerPanel.read('wireControls()');
   const openPickerProject = (conversation_id, catalog_cwd) => pickerPanel.bridge.ontoolresult({
-    structuredContent: {...bound, conversation_id, catalog_cwd, codex_model_policy:'allow_override'}
+    structuredContent: {...bound, conversation_id, catalog_cwd, route_executor:'codex', codex_model_policy:'allow_override'}
   });
   openPickerProject('chat-A', '/projects/one');
   pickerPanel.read('pollNow()');
   assert.equal(pickerPanel.requests.at(-1).args.arguments.cwd, '/projects/one');
-  pickerPanel.requests.at(-1).resolve({structuredContent: {...bound, codex_model_policy:'allow_override'}});
+  pickerPanel.requests.at(-1).resolve({structuredContent: {...bound, route_executor:'codex', codex_model_policy:'allow_override'}});
   await new Promise(resolve => setImmediate(resolve));
   pickerPanel.nodes['model-settings-btn'].onclick();
   const firstCatalog = pickerPanel.requests.at(-1);
@@ -2397,9 +2397,9 @@ function session(session_id, project, turns) {
   await reply(bound);
   assert.equal(nodes['route-control'].hidden, false);
   assert.equal(nodes['route-fast'].hidden, true);
-  assert.equal(nodes['model-settings-btn'].hidden, false);
+  assert.equal(nodes['model-settings-btn'].hidden, true);
   nodes['model-settings-btn'].onclick();
-  assert.equal(nodes['model-settings'].open, true);
+  assert.ok(!nodes['model-settings'].open);
   nodes['model-settings'].close();
   panel.read('applyIncoming('+JSON.stringify(pending)+')');
   assert.equal(nodes['first-choice'].open, true);
@@ -2739,7 +2739,7 @@ function session(session_id, project, turns) {
   assert.equal(demo.nodes.fast.getAttribute('aria-checked'), 'false');
   demo.picks.find(b => b.dataset.routePick === 'dsh').onclick();
   assert.equal(demo.read('state.route_executor'), 'dsh');
-  assert.equal(demo.nodes['model-entry-value'].textContent, 'deepseek/deepseek-chat');
+  assert.equal(demo.nodes['model-entry-value'].textContent, 'gpt-6.2-astra');
   languageButton.onclick();
   assert.equal(demo.read('language'), 'zh-CN');
   demo.nodes['theme-btn'].onclick();

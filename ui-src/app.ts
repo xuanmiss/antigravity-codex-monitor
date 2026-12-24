@@ -294,6 +294,9 @@ let userToggledGroups = new Map<string, boolean>();
 let settingRequest = 0;
 let choiceBusy = false;
 let switchingRoute: {conversation: string; executor: Executor} | undefined;
+let currentViewExecutor: Executor | null = null;
+let currentRouteExecutor: Executor | null = null;
+let currentRouteBound = false;
 let modelError = '';
 const stopFeedback = new Map<string, {pending: boolean; message: string}>();
 let choiceError = '';
@@ -536,6 +539,119 @@ function taskTitle(session: Session): string {
   const shortened = firstLine.replace(/^请(?=.{2})/u, '')
     .replace(/^在当前工作目录中[，,]\s*(?=(?:读取|检查|定位)(?:文件|README))/u, '');
   return shortened || firstLine || executorLabel(session.executor) + tr(" 任务");
+}
+
+function cleanDeckTitle(session: Session): string {
+  return taskTitle(session).replace(/`/g, '').replace(/\s+/g, ' ').trim();
+}
+
+function turnSteerDelivered(turn?: Turn): boolean {
+  return !!turn && (turn.events || []).some(ev => ev.kind === 'commentary'
+    && /^(?:插队指令已送达[：:]|Steer delivered\s*[:：])\s*/.test(ev.text));
+}
+
+type OwnerView = {compact: string; title: string; full: string};
+function ownerDisplay(target?: RouteTarget): OwnerView | null {
+  if (target?.session_owner === undefined) return null;
+  if (!target.session_owner) {
+    const label = language === 'en' ? 'No linked chat' : '尚未绑定对话';
+    return {compact: label, title: label, full: label};
+  }
+  const full = (language === 'en' ? 'Linked chat: ' : '所属对话：') + target.session_owner;
+  const host = typeof hostConversation === 'string' ? hostConversation : '';
+  const compact = host && target.session_owner === host
+    ? tr("当前对话")
+    : tr("对话 {0}", target.session_owner.slice(0, 8));
+  return {compact, title: full, full};
+}
+
+function applyOwner(el: HTMLElement | null, target?: RouteTarget): boolean {
+  if (!el) return false;
+  const info = ownerDisplay(target);
+  if (!info) {
+    el.hidden = true;
+    el.textContent = '';
+    el.removeAttribute?.('title');
+    return false;
+  }
+  el.hidden = false;
+  el.title = info.title;
+  el.innerHTML = `${esc(info.compact)}<span class="sr-only">${esc(info.full)}</span>`;
+  return true;
+}
+
+function configuredDefaultExecutor(): Executor | null {
+  const value = state.global_defaults?.default_executor ?? state.default_executor;
+  return value === 'codex' || value === 'dsh' || value === 'claude' ? value : null;
+}
+
+function executorRoleHint(key: Executor): string {
+  if (key === 'claude') return tr("使用本机 Claude Code 配置，可在派单时按任务指定模型");
+  if (key === 'dsh') return tr("DeepSeek Harness，支持工作区与长期目标");
+  return tr("终端编码与原生审批流程");
+}
+
+function footerExecutorText(executor: Executor | null): string {
+  const version = (key: Executor) => state.executors?.[key]?.version || '';
+  if (executor === 'codex') return 'Codex CLI' + (version('codex') ? ' ' + version('codex') : '');
+  if (executor === 'claude') return 'Claude Code' + (version('claude') ? ' ' + version('claude') : '');
+  if (executor === 'dsh') return 'DSH' + (version('dsh') ? ' ' + version('dsh') : '');
+  const order: Executor[] = ['codex', 'claude', 'dsh'];
+  const parts = order.flatMap(key => {
+    const info = state.executors?.[key];
+    if (!info?.available) return [];
+    return [executorLabel(key) + (info.version ? ' ' + info.version : '')];
+  });
+  return parts.length ? parts.join(' · ') : tr("未检测到执行器");
+}
+
+function syncFooter(): void {
+  const footer = document.getElementById('cli-footer');
+  if (!footer) return;
+  footer.dataset.context = currentViewExecutor || 'neutral';
+  const context = document.getElementById('cli-context');
+  if (!context) return;
+  const text = footerExecutorText(currentViewExecutor);
+  if (context.textContent !== text) context.textContent = text;
+  context.title = text;
+}
+
+function renderEmptyHomeHtml(): string {
+  const keys: Executor[] = ['codex', 'claude', 'dsh'];
+  const route = currentRouteExecutor;
+  const globalDefault = configuredDefaultExecutor();
+  const cards = keys.map(key => {
+    const info = state.executors?.[key];
+    const available = info?.available === true;
+    const isDefault = route ? route === key : globalDefault === key;
+    const canRoute = currentRouteBound && available;
+    const canModel = available && (key === 'codex' || key === 'dsh') && !!settingsFor(key).policy;
+    const version = info?.version ? `v${info.version}` : '';
+    const routeLabel = isDefault ? tr("已设为默认") : tr("设为本对话默认");
+    const actions = [
+      canRoute ? `<button type="button" class="empty-route-btn" data-home-route="${key}" aria-pressed="${isDefault}"${choiceBusy || isDefault ? ' disabled' : ''}>${esc(routeLabel)}</button>` : '',
+      canModel ? `<button type="button" class="empty-model-btn" data-home-model="${key}" aria-haspopup="dialog" aria-controls="model-settings"${choiceBusy ? ' disabled' : ''}>${esc(tr("模型配置"))}</button>` : '',
+    ].join('');
+    return `<article class="empty-executor" data-executor="${key}"${isDefault ? ' data-default="true"' : ''}>
+      <div class="empty-executor-head">
+        <span class="empty-executor-icon" aria-hidden="true">${executorIcon(key)}</span>
+        <span class="empty-executor-name">${esc(executorLabel(key))}</span>
+        <span class="empty-executor-status" data-ready="${available}">${esc(available ? tr("已就绪") : tr("未安装"))}</span>
+      </div>
+      <div class="empty-executor-meta">${version ? `<span class="empty-executor-version">${esc(version)}</span>` : ''}${isDefault ? `<span class="empty-executor-default">${esc(tr("当前默认"))}</span>` : ''}</div>
+      <p class="empty-executor-hint">${esc(executorRoleHint(key))}</p>
+      ${actions ? `<div class="empty-executor-actions">${actions}</div>` : ''}
+      ${!available && info?.reason ? `<small class="empty-executor-reason">${esc(info.reason)}</small>` : ''}
+    </article>`;
+  }).join('');
+  return `
+    <div class="empty-chat">
+      <div class="empty-head">
+        <div class="empty-title">${esc(tr("多执行器任务控制台"))}</div>
+        <div class="empty-sub">${esc(tr("从对话派发任务，或先预设默认执行器与模型。"))}</div>
+      </div>
+      <div class="empty-executors">${cards}</div>
+    </div>`;
 }
 
 function conversationRow(session: Session, list: string, selectButton: string): string {
@@ -1359,6 +1475,10 @@ function syncRouteUi(executor?: Executor, status?: string, multitask = false): v
   const effective = saved && (!state.executors || available.includes(saved)) ? saved
     : available.length === 1 ? available[0] : null;
   const route = bound ? effective : null;
+  const viewExecutor = executor || route || null;
+  currentViewExecutor = viewExecutor;
+  currentRouteExecutor = route;
+  currentRouteBound = bound;
   const rail = document.getElementById('route-options');
   if (rail) rail.dataset.slide = switchingRoute && switchingRoute.conversation === state.conversation_id
     ? switchingRoute.executor : route || '';
@@ -1370,13 +1490,11 @@ function syncRouteUi(executor?: Executor, status?: string, multitask = false): v
   }
   document.documentElement.setAttribute('data-route', route || 'neutral');
   const brand = document.getElementById('brand-executor');
-  const medal = document.getElementById('brand-medal');
-  if (brand && medal && brand.textContent !== executorLabel(route || undefined)) {
+  if (brand && brand.textContent !== executorLabel(route || undefined)) {
     brand.textContent = executorLabel(route || undefined);
-    medal.innerHTML = executorIcon(route || undefined);
   }
-  const showRoute = bound && !!route && !pending;
-  toolbarModelExecutor = route || 'codex';
+  const showRoute = bound && !pending && available.length > 0;
+  toolbarModelExecutor = viewExecutor;
   const modelActions = document.getElementById('empty-model-actions');
   const emptyExecutors = emptyModelExecutors();
   if (modelActions) {
@@ -1387,14 +1505,24 @@ function syncRouteUi(executor?: Executor, status?: string, multitask = false): v
     }
   }
   const showModels = bound && (!modelActions || modelActions.hidden)
-    && toolbarModelExecutor !== 'claude'
+    && (toolbarModelExecutor === 'codex' || toolbarModelExecutor === 'dsh')
     && available.includes(toolbarModelExecutor) && !!settingsFor(toolbarModelExecutor).policy;
   const showWorkspace = bound && !!state.conversation_id && !!state.workspace_mode;
   control.hidden = !showRoute && !showModels && !showWorkspace;
   control.classList.toggle('model-only', !showRoute && (showModels || showWorkspace));
   syncWorkspace(showWorkspace);
-  const showCodexSpeed = showRoute && route === 'codex';
+  const showCodexSpeed = showRoute && route === 'codex' && viewExecutor === 'codex';
   document.getElementById('route-fast')!.hidden = !showCodexSpeed;
+  const quotaBtn = document.getElementById('codex-quota-btn');
+  if (quotaBtn) {
+    const showQuota = viewExecutor === 'codex';
+    quotaBtn.hidden = !showQuota;
+    if (!showQuota) {
+      const card = document.getElementById('codex-quota-card') as HTMLElement | null;
+      if (card?.matches?.(':popover-open')) card.hidePopover?.();
+    }
+  }
+  syncFooter();
   const effortButton = document.getElementById('choice-effort') as HTMLButtonElement | null;
   if (effortButton) {
     effortButton.hidden = !bound || !available.includes('codex') || !state.codex_model_policy;
@@ -2042,9 +2170,14 @@ function renderMultiTaskDeck(cohort: Session[], retainedMeters: Set<string>, now
     } else if (s.status === 'completed') status = (tr("✓ 已完成 ") + fmtDur(t?.duration_s)).trim();
     else if (s.status === 'failed') status = tr("✕ 执行失败");
     else if (s.status === 'aborted') status = tr("■ 已中止");
-    const title = esc(taskTitle(s));
+    const title = esc(cleanDeckTitle(s));
+    const steerLabel = tr("已收到插队指令 · 继续执行中…");
+    const steer = s.status === 'running' && turnSteerDelivered(t);
+    const bottom = steer
+      ? `<span class="mt-activity mt-steer" title="${esc(steerLabel)}"><span class="steer-dot"></span>${esc(steerLabel)}</span>`
+      : `<span class="mt-activity${activity.waiting ? ' is-waiting' : ''}" title="${esc(activity.text)}">${esc(activity.text)}</span>`;
     const html = `<span class="mt-card-top"><span class="mt-exec">${miniExecutorIcon(executor)}${executorLabel(executor)}</span>${chip}<span class="mt-title" title="${title}">${title}</span>${waitingBadge(s) || `<span class="mt-status ${statusClass}">${status}</span>`}</span>
-      <span class="mt-card-bottom"><span class="mt-activity${activity.waiting ? ' is-waiting' : ''}" title="${esc(activity.text)}">${esc(activity.text)}</span><span class="mt-view-tag">${selected ? tr("正在查看") : tr("查看日志")}</span></span>${progress}`;
+      <span class="mt-card-bottom">${bottom}<span class="mt-view-tag">${selected ? tr("正在查看") : tr("查看日志")}</span></span>${progress}`;
     const previousKey = existing.has(rowKey(s)) ? rowKey(s) : s.dispatch_ids?.map(id => rowKey(s,id)).find(id => existing.has(id));
     const card = existing.get(previousKey) || document.createElement('button');
     existing.delete(previousKey);
@@ -2320,17 +2453,19 @@ function render(focusedTurn?: Turn, cohort = computeMultiTaskCohort(state.sessio
   const retainedMeters = new Set<string>();
   const now = displayTime();
   renderMultiTaskDeck(cohort, retainedMeters, now);
-  const currentOwner=ownerLabel(sess?.turns.at(-1));
+  const ownerTurn = sess?.turns.at(-1);
+  const ownerInfo = ownerDisplay(ownerTurn);
   const ownerNode=document.getElementById('session-owner');
   const singleOwner=document.getElementById('single-owner');
   if(singleOwner){
-    singleOwner.hidden=!currentOwner || cohort.length>=2;
+    const span = singleOwner.querySelector<HTMLElement>('span');
+    const shown = applyOwner(span, ownerTurn);
+    singleOwner.hidden=!shown || cohort.length>=2;
     singleOwner.querySelector('strong')!.textContent=language==='en'?'Tasks in this chat':'本对话任务';
-    singleOwner.querySelector('span')!.textContent=singleOwner.title=currentOwner;
+    singleOwner.title = ownerInfo?.title || '';
   }
   if(ownerNode){
-    ownerNode.textContent=ownerNode.title=currentOwner;
-    ownerNode.hidden=!currentOwner;
+    applyOwner(ownerNode, ownerTurn);
   }
 
   if (!sess) {
@@ -2345,12 +2480,7 @@ function render(focusedTurn?: Turn, cohort = computeMultiTaskCohort(state.sessio
     updateLiveTimers();
     syncRouteUi();
     if (metaEl) metaEl.innerHTML = '';
-    feedEl.innerHTML = `
-      <div class="empty-chat">
-        <div class="empty-emblem">✦</div>
-        <div class="empty-title">${tr("暂无执行记录")}</div>
-        <div class="empty-sub">${tr("任务启动后，这里会显示执行过程和回复。")}</div>
-      </div>`;
+    feedEl.innerHTML = renderEmptyHomeHtml();
     return;
   }
 
@@ -2548,7 +2678,7 @@ function render(focusedTurn?: Turn, cohort = computeMultiTaskCohort(state.sessio
         .map((ev, eIdx) => {
           const eKey = ev.kind === 'command' && ev.call_id ? `${tKey}:call:${ev.call_id}` : `${tKey}:ev:${before + eIdx}`;
           if (ev.kind === 'commentary') {
-            const steerMatch = ev.text.match(/^(?:插队指令已送达：|Steer delivered:\s*)/);
+            const steerMatch = ev.text.match(/^(?:插队指令已送达[：:]|Steer delivered\s*[:：])\s*/);
             if (steerMatch) {
               return `
                 <div class="step step-note step-steer">
@@ -2695,9 +2825,14 @@ function render(focusedTurn?: Turn, cohort = computeMultiTaskCohort(state.sessio
       const parent = received.dispatch_id;
       const owned = received.conversation_id && (!hostConversation || received.conversation_id === hostConversation);
       const turnWsTag = workspaceTag(t.workspace_kind);
+      const steerDelivered = isRun && turnSteerDelivered(t);
+      const steerLabel = tr("已收到插队指令 · 继续执行中…");
+      const steerHint = steerDelivered
+        ? `<span class="steer-pill" title="${esc(steerLabel)}"><span class="steer-dot"></span>${esc(steerLabel)}</span>` : '';
       const execSpeaker = executorOnRight
         ? `<div class="speaker-line right">
              ${isRun ? `<span class="live-chip">${finishing ? tr("✓ 已完成") : `<span class="pulse-dot"></span>${tr("执行中")}`}</span>` : ''}
+             ${steerHint}
              ${turnWsTag}
              ${execLabel}
              <span class="speaker-name">${executorName}</span>
@@ -2711,6 +2846,7 @@ function render(focusedTurn?: Turn, cohort = computeMultiTaskCohort(state.sessio
              ${execLabel}
              ${turnWsTag}
              ${isRun ? `<span class="live-chip">${finishing ? tr("✓ 已完成") : `<span class="pulse-dot"></span>${tr("执行中")}`}</span>` : ''}
+             ${steerHint}
            </div>`;
 
       const cancelKey = tKey + ':cancel:' + received.cancel_token;
@@ -2755,7 +2891,7 @@ function render(focusedTurn?: Turn, cohort = computeMultiTaskCohort(state.sessio
 
               ${
                 isRun && latestCommentary
-                  ? `<div class="live-whisper">${esc(latestCommentary.text)}</div>`
+                  ? `<div class="live-whisper">${formatRichText(latestCommentary.text)}</div>`
                   : ''
               }
 
@@ -3553,7 +3689,7 @@ function syncModelSelection(saved: string): void {
 
 type ModelEdits = {policy?: NonNullable<DashboardState['codex_model_policy']>; model?: string; effort?: string; allow_subagents?: boolean};
 let modelDraft: ModelEdits = {};
-let toolbarModelExecutor: Executor = 'codex';
+let toolbarModelExecutor: Executor | null = null;
 let dialogModelExecutor: Executor = 'codex';
 let dialogGlobalDefaults = false;
 let openModelSettingsFn: ((executor: Executor, pending?: string, empty?: boolean, globalDefaults?: boolean) => void) | null = null;
@@ -3622,27 +3758,32 @@ function editModelSettings(changes: ModelEdits): void {
 function syncModelSettings(available: boolean): void {
   const trigger = document.getElementById('model-settings-btn') as HTMLButtonElement;
   const dialog = document.getElementById('model-settings') as HTMLDialogElement;
-  const toolbar = settingsFor(toolbarModelExecutor);
-  const enabled = toolbar.policy === 'allow_override';
-  const preset = enabled ? toolbar.model || '' : '';
-  const label = preset || (enabled ? tr("自定义") : tr("跟随配置"));
-  const effortLabel = toolbar.effort || tr("智能分档");
-  trigger.hidden = !available;
-  trigger.classList.toggle('has-preset', !!preset);
-  trigger.classList.toggle('follows-config', toolbar.policy === 'inherit_only');
-  trigger.classList.toggle('has-effort', !!toolbar.effort);
-  trigger.title = tr("当前对话的 {0} 模型：{1}，思考强度：{2}", executorLabel(toolbarModelExecutor), label, effortLabel);
-  trigger.setAttribute('aria-label', trigger.title);
-  document.getElementById('model-entry-brand')!.textContent = executorLabel(toolbarModelExecutor) + ' ';
-  document.getElementById('model-entry-value')!.textContent = label;
-  document.getElementById('model-entry-effort')!.textContent = effortLabel;
+  const executor = toolbarModelExecutor;
+  if (executor && executor !== 'claude') {
+    const toolbar = settingsFor(executor);
+    const enabled = toolbar.policy === 'allow_override';
+    const preset = enabled ? toolbar.model || '' : '';
+    const label = preset || (enabled ? tr("自定义") : tr("跟随配置"));
+    const effortLabel = toolbar.effort || tr("智能分档");
+    trigger.hidden = !available;
+    trigger.classList.toggle('has-preset', !!preset);
+    trigger.classList.toggle('follows-config', toolbar.policy === 'inherit_only');
+    trigger.classList.toggle('has-effort', !!toolbar.effort);
+    trigger.title = tr("当前对话的 {0} 模型：{1}，思考强度：{2}", executorLabel(executor), label, effortLabel);
+    trigger.setAttribute('aria-label', trigger.title);
+    document.getElementById('model-entry-brand')!.textContent = executorLabel(executor) + ' ';
+    document.getElementById('model-entry-value')!.textContent = label;
+    document.getElementById('model-entry-effort')!.textContent = effortLabel;
+  } else {
+    trigger.hidden = true;
+  }
   if (!dialog.open) return;
   const fromChoice = dialog.dataset.pending;
   const isGlobal = dialogGlobalDefaults || !!state.new_chat_defaults;
   const valid = dialogGlobalDefaults ? !!state.executors?.[dialogModelExecutor]?.available
     : fromChoice ? fromChoice === state.pending_choice?.dispatch_id && state.executors?.[dialogModelExecutor].available
     : dialog.dataset.empty === 'true' ? emptyModelExecutors().includes(dialogModelExecutor)
-    : available && dialogModelExecutor === toolbarModelExecutor;
+    : available && !!executor && dialogModelExecutor === executor;
   if (!valid || dialog.dataset.conversation !== (state.conversation_id || '')) { dialog.close(); return; }
   const saved = settingsFor(dialogModelExecutor, dialogGlobalDefaults);
   const edit = editedModelSettings();
@@ -3896,7 +4037,7 @@ function wireModelSettings(): void {
     const executor = (event.target as Element).closest<HTMLElement>('[data-empty-model]')?.dataset.emptyModel;
     if (executor === 'codex' || executor === 'dsh') openSettings(executor, '', true);
   });
-  trigger.onclick = () => { if (!trigger.hidden) openSettings(toolbarModelExecutor); };
+  trigger.onclick = () => { const executor = toolbarModelExecutor; if (!trigger.hidden && executor) openSettings(executor); };
   if (effortButton) effortButton.onclick = () => openSettings('codex', state.pending_choice?.dispatch_id);
   const dshChoice = document.getElementById('choice-dsh-settings');
   if (dshChoice) dshChoice.onclick = () => openSettings('dsh', state.pending_choice?.dispatch_id);
@@ -4122,6 +4263,18 @@ function syncDefaultsDialog(): void {
     const ex = btn.dataset.openGlobalModel as Executor;
     btn.hidden = !state.executors?.[ex]?.available;
     btn.disabled = choiceBusy;
+  }
+  const claude = state.executors?.claude;
+  const claudeStatus = document.getElementById('defaults-claude-status');
+  if (claudeStatus) {
+    claudeStatus.textContent = claude?.available ? tr("已就绪") : tr("未安装");
+    claudeStatus.dataset.ready = String(!!claude?.available);
+  }
+  const claudeVersion = document.getElementById('defaults-claude-version');
+  if (claudeVersion) {
+    const version = claude?.version || '';
+    claudeVersion.hidden = !claude?.available || !version;
+    claudeVersion.textContent = version ? 'v' + version : '';
   }
   const confirmBtn = document.getElementById('defaults-confirm') as HTMLButtonElement | null;
   if (confirmBtn) confirmBtn.disabled = choiceBusy;
@@ -5334,9 +5487,27 @@ function wireControls(): void {
     void pollNow();
   }, requestStop, sessionActions?.copySession, app ? sessionActions?.exportSession : undefined,
     (id,button)=>openInspection(1,id,button));
-  const codexIcon = document.getElementById('route-codex-icon');
-  if (codexIcon) codexIcon.innerHTML = MINI_OPENAI_SVG;
+  for (const id of ['route-codex-icon', 'defaults-codex-icon']) {
+    const codexIcon = document.getElementById(id);
+    if (codexIcon) codexIcon.innerHTML = MINI_OPENAI_SVG;
+  }
   document.addEventListener?.('click', event => {
+    const homeRoute = (event.target as Element).closest<HTMLButtonElement>('[data-home-route]');
+    if (homeRoute) {
+      const executor = homeRoute.dataset.homeRoute as Executor;
+      if (!homeRoute.disabled && !choiceBusy && currentRouteBound && (executor === 'codex' || executor === 'dsh' || executor === 'claude')) {
+        void submitSetting('set_monitor_executor', {executor});
+      }
+      return;
+    }
+    const homeModel = (event.target as Element).closest<HTMLButtonElement>('[data-home-model]');
+    if (homeModel) {
+      const executor = homeModel.dataset.homeModel as Executor;
+      if (!homeModel.disabled && !choiceBusy && openModelSettingsFn && (executor === 'codex' || executor === 'dsh')) {
+        openModelSettingsFn(executor, '', emptyModelExecutors().includes(executor));
+      }
+      return;
+    }
     const diffLoad = (event.target as Element).closest<HTMLButtonElement>('[data-diff-load]');
     if (diffLoad) {
       void loadWorktreeDiff(diffLoad.dataset.diffLoad || '');

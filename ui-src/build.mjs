@@ -240,6 +240,8 @@ const css = `
 .release-buttons .release-install { background: var(--ink); color: var(--surface); border-color: var(--ink); }
 .release-install:hover { opacity: .88; }
 .cli-footer { display: flex; align-items: center; justify-content: space-between; flex: none; gap: 4px; padding: 4px 12px; border-top: 1px solid var(--border-soft); color: var(--ink-2); font: 11px/1.4 var(--sans); }
+.cli-context { min-width: 0; display: block; padding: 3px 9px; min-height: 25px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--ink-2); font: 600 12px/1.4 var(--sans); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cli-context::before { content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: currentColor; margin-inline-end: 6px; vertical-align: 1px; }
 .cli-badge { min-width: 0; display: inline-flex; align-items: center; flex-wrap: wrap; gap: 2px 7px; padding: 4px 9px; min-height: 25px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--ink-2); cursor: pointer; font: 600 12px/1.4 var(--sans); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .cli-badge::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 .cli-badge[data-tone="new"] { color: var(--sage); background: var(--sage-soft); border-color: transparent; }
@@ -347,30 +349,26 @@ html, body {
   display: flex; align-items: center; gap: 10px;
   padding: 14px 14px 10px;
 }
-.brand-medallions {
-  display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0;
-}
-.medal {
-  width: 20px; height: 20px;
-  background: transparent;
-  border: 0;
-  box-shadow: none;
+.brand-emblem {
+  width: 32px; height: 32px; flex: none;
   display: grid; place-items: center;
-  position: relative;
+  border-radius: 11px;
   color: var(--ink-2);
+  background: var(--surface-warm);
+  border: 1px solid var(--border-soft);
 }
-.medal-ag { color: var(--ink-2); }
-.medal-gpt { color: var(--ink); }
-.medal svg, .medal .avatar-svg { width: 17px; height: 17px; display: block; }
+.brand-emblem svg { width: 20px; height: 20px; display: block; }
+.brand-emblem .brand-emblem-core { fill: var(--clay); }
 .brand-copy { display: flex; flex-direction: column; min-width: 0; line-height: 1.24; }
 .brand-title {
-  font-family: var(--sans); font-size: 15.5px; font-weight: 500;
-  letter-spacing: -0.01em; color: var(--ink);
+  font-family: var(--sans); font-size: 15.5px; font-weight: 600;
+  letter-spacing: -0.015em; color: var(--ink);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-.brand-x { color: var(--ink-3); font-family: var(--sans); font-size: 12px; margin: 0 3px; font-weight: 400; }
-.brand-sub { font-size: 11px; color: var(--ink-3); margin-top: 2px; letter-spacing: 0.02em; }
-
+.brand-sub {
+  font-size: 11px; color: var(--ink-3); margin-top: 2px; letter-spacing: 0.02em;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
 .side-head { padding: 4px 12px 10px; }
 .search-field {
   position: relative; display: flex; align-items: center;
@@ -840,7 +838,7 @@ ${syntaxLicense}
 -->
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Codex Monitor</title>
+<title>Antigravity Monitor</title>
 <script>
 for (const {family, weight, style, data} of ${JSON.stringify(panelFonts)}) {
   const bytes = Uint8Array.from(atob(data), char => char.charCodeAt(0));
@@ -908,21 +906,17 @@ ${dshLicense}
 <div class="shell">
   <aside class="sidebar">
     <div class="side-brand">
-      <div class="brand-medallions" aria-hidden="true">
-        <span class="medal medal-ag">
-          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-            <path d="M12 2.5C12 7.75 7.75 12 2.5 12C7.75 12 12 16.25 12 21.5C12 16.25 16.25 12 21.5 12C16.25 12 12 7.75 12 2.5Z"/>
-          </svg>
-        </span>
-        <span class="medal medal-gpt" id="brand-medal">
-          <svg viewBox="0 0 24 24" fill="currentColor">
-            <path d="M22.282 9.821a5.985 5.985 0 0 0-.516-4.91 6.046 6.046 0 0 0-6.51-2.9A6.065 6.065 0 0 0 4.981 4.18a5.985 5.985 0 0 0-3.998 2.9 6.046 6.046 0 0 0 .743 7.097 5.98 5.98 0 0 0 .51 4.911 6.051 6.051 0 0 0 6.515 2.9A5.985 5.985 0 0 0 13.26 24a6.056 6.056 0 0 0 5.772-4.206 5.99 5.99 0 0 0 3.997-2.9 6.056 6.056 0 0 0-.747-7.073zM13.26 22.43a4.476 4.476 0 0 1-2.876-1.04l.141-.081 4.779-2.758a.795.795 0 0 0 .392-.681v-6.737l2.02 1.168a.071.071 0 0 1 .038.052v5.583a4.504 4.504 0 0 1-4.494 4.494zM3.6 18.304a4.47 4.47 0 0 1-.535-3.014l.142.085 4.783 2.759a.771.771 0 0 0 .78 0l5.843-3.369v2.332a.08.08 0 0 1-.033.062L9.74 19.95a4.5 4.5 0 0 1-6.14-1.646zM2.34 7.896a4.485 4.485 0 0 1 2.366-1.973V11.6a.766.766 0 0 0 .388.676l5.815 3.355-2.02 1.168a.076.076 0 0 1-.071 0l-4.83-2.786A4.504 4.504 0 0 1 2.34 7.872zm16.597 3.855l-5.833-3.387L15.119 7.2a.076.076 0 0 1 .071 0l4.83 2.791a4.494 4.494 0 0 1-.676 8.105v-5.678a.79.79 0 0 0-.407-.667zm2.01-3.023l-.141-.085-4.774-2.782a.776.776 0 0 0-.785 0L9.409 9.23V6.897a.066.066 0 0 1 .028-.061l4.83-2.787a4.5 4.5 0 0 1 6.68 4.66zm-12.64 4.135l-2.02-1.164a.08.08 0 0 1-.038-.057V6.075a4.5 4.5 0 0 1 7.375-3.453l-.142.08L8.704 5.46a.795.795 0 0 0-.393.681zm1.097-2.365l2.602-1.5 2.607 1.5v2.999l-2.597 1.5-2.607-1.5z"/>
-          </svg>
-        </span>
-      </div>
+      <span class="brand-emblem" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none">
+          <circle cx="12" cy="12" r="8.2" stroke="currentColor" stroke-width="1.35" opacity=".55"/>
+          <path d="M12 4.3v4.9M12 14.8v4.9M4.3 12h4.9M14.8 12h4.9" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+          <circle class="brand-emblem-core" cx="12" cy="12" r="2.35"/>
+        </svg>
+      </span>
       <div class="brand-copy">
-        <span class="brand-title">Antigravity<span class="brand-x">×</span><span id="brand-executor">Codex</span></span>
-        <span class="brand-sub">调度与实时监控</span>
+        <span class="brand-title">Antigravity Monitor</span>
+        <span class="brand-sub">多执行器调度与监控</span>
+        <span id="brand-executor" hidden>Codex</span>
       </div>
     </div>
     <div class="side-head">
@@ -1237,42 +1231,64 @@ ${dshLicense}
           </div>
           <small class="model-note">原地编辑会直接改动项目文件。智能模式下，项目空闲时可原地编辑，并发写入时使用 Worktree。</small>
         </section>
-        <section class="model-section" aria-labelledby="defaults-speed-label">
-          <div class="model-field-heading"><span id="defaults-speed-label">Codex 默认速度</span></div>
-          <div class="defaults-seg" role="group" aria-labelledby="defaults-speed-label">
-            <button type="button" data-default-speed="inherit" aria-pressed="true">随配置</button>
-            <button type="button" data-default-speed="standard" aria-pressed="false">标准</button>
-            <button type="button" data-default-speed="fast" aria-pressed="false">Fast</button>
-          </div>
-        </section>
-        <section id="defaults-transport" class="model-section" aria-labelledby="defaults-transport-label" hidden>
-          <div class="model-field-heading"><span id="defaults-transport-label">Codex 传输模式</span></div>
-          <div class="defaults-seg" role="group" aria-labelledby="defaults-transport-label">
-            <button type="button" data-codex-transport="app-server">app-server</button>
-            <button type="button" data-codex-transport="exec">exec</button>
-          </div>
-          <small class="model-note">所有对话的新派单和续派都会使用此模式。默认用 app-server，若服务商仅支持命令行，可选 exec。exec 不支持运行中插话。</small>
-        </section>
-        <section id="defaults-receipts" class="model-section" aria-labelledby="defaults-receipt-label" hidden>
-          <div class="model-field-heading"><span id="defaults-receipt-label">DSH 全局默认回执</span></div>
-          <div class="defaults-seg" role="group" aria-labelledby="defaults-receipt-label">
-            <button type="button" data-default-receipt="normal">正常通知</button>
-            <button type="button" data-default-receipt="silent">静默完成</button>
-          </div>
-          <small class="model-note">对继承全局设置的聊天生效。静默仅跳过事件模式的普通成功通知。</small>
-        </section>
-        <section class="model-section" aria-labelledby="defaults-models-label">
-          <div class="model-field-heading"><span id="defaults-models-label">默认模型与思考强度</span></div>
-          <div class="defaults-model-links">
-            <button type="button" class="defaults-model-btn" data-open-global-model="codex" aria-haspopup="dialog" aria-controls="model-settings">
-              <span>Codex 默认模型 / 强度</span><small id="defaults-codex-summary">跟随配置，思考强度：智能分档</small>
-            </button>
-            <button type="button" class="defaults-model-btn" data-dsh-options="global">DSH 工作区与长期目标</button>
-            <button type="button" class="defaults-model-btn" data-open-global-model="dsh" aria-haspopup="dialog" aria-controls="model-settings">
-              <span>DSH 默认模型 / 强度</span><small id="defaults-dsh-summary">跟随配置，思考强度：智能分档</small>
-            </button>
-          </div>
-        </section>
+        <div class="defaults-groups">
+          <section class="defaults-group" data-executor="codex" aria-labelledby="defaults-codex-title">
+            <div class="defaults-group-head">
+              <span class="defaults-group-icon" id="defaults-codex-icon" aria-hidden="true"></span>
+              <h3 id="defaults-codex-title">Codex</h3>
+            </div>
+            <section class="model-section defaults-sub" aria-labelledby="defaults-speed-label">
+              <div class="model-field-heading"><span id="defaults-speed-label">Codex 默认速度</span></div>
+              <div class="defaults-seg" role="group" aria-labelledby="defaults-speed-label">
+                <button type="button" data-default-speed="inherit" aria-pressed="true">随配置</button>
+                <button type="button" data-default-speed="standard" aria-pressed="false">标准</button>
+                <button type="button" data-default-speed="fast" aria-pressed="false">Fast</button>
+              </div>
+            </section>
+            <section id="defaults-transport" class="model-section defaults-sub" aria-labelledby="defaults-transport-label" hidden>
+              <div class="model-field-heading"><span id="defaults-transport-label">Codex 传输模式</span></div>
+              <div class="defaults-seg" role="group" aria-labelledby="defaults-transport-label">
+                <button type="button" data-codex-transport="app-server">app-server</button>
+                <button type="button" data-codex-transport="exec">exec</button>
+              </div>
+              <small class="model-note">所有对话的新派单和续派都会使用此模式。默认用 app-server，若服务商仅支持命令行，可选 exec。exec 不支持运行中插话。</small>
+            </section>
+            <div class="defaults-model-links">
+              <button type="button" class="defaults-model-btn" data-open-global-model="codex" aria-haspopup="dialog" aria-controls="model-settings">
+                <span>Codex 默认模型 / 强度</span><small id="defaults-codex-summary">跟随配置，思考强度：智能分档</small>
+              </button>
+            </div>
+          </section>
+          <section class="defaults-group" data-executor="dsh" aria-labelledby="defaults-dsh-title">
+            <div class="defaults-group-head">
+              <svg class="defaults-group-icon" viewBox="100 140 900 790" aria-hidden="true"><path fill="currentColor" d="${dshSilhouette}"/></svg>
+              <h3 id="defaults-dsh-title">DSH</h3>
+            </div>
+            <section id="defaults-receipts" class="model-section defaults-sub" aria-labelledby="defaults-receipt-label" hidden>
+              <div class="model-field-heading"><span id="defaults-receipt-label">DSH 全局默认回执</span></div>
+              <div class="defaults-seg" role="group" aria-labelledby="defaults-receipt-label">
+                <button type="button" data-default-receipt="normal">正常通知</button>
+                <button type="button" data-default-receipt="silent">静默完成</button>
+              </div>
+              <small class="model-note">对继承全局设置的聊天生效。静默仅跳过事件模式的普通成功通知。</small>
+            </section>
+            <div class="defaults-model-links">
+              <button type="button" class="defaults-model-btn" data-open-global-model="dsh" aria-haspopup="dialog" aria-controls="model-settings">
+                <span>DSH 默认模型 / 强度</span><small id="defaults-dsh-summary">跟随配置，思考强度：智能分档</small>
+              </button>
+              <button type="button" class="defaults-model-btn" data-dsh-options="global">DSH 工作区与长期目标</button>
+            </div>
+          </section>
+          <section class="defaults-group" data-executor="claude" aria-labelledby="defaults-claude-title">
+            <div class="defaults-group-head">
+              <svg class="defaults-group-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#claude-official"/></svg>
+              <h3 id="defaults-claude-title">Claude Code</h3>
+              <span class="defaults-status-pill" id="defaults-claude-status" data-ready="false">未安装</span>
+              <small class="defaults-claude-version" id="defaults-claude-version" hidden></small>
+            </div>
+            <p class="model-note">使用本机 Claude Code 配置，可在派单时按任务指定模型</p>
+          </section>
+        </div>
       </div>
       <div class="model-settings-footer">
         <p id="defaults-status" class="choice-notice" role="status" hidden></p>
@@ -1318,6 +1334,7 @@ ${dshLicense}
       <button class="cli-badge" id="cli-badge" type="button" aria-haspopup="dialog">
         <span id="cli-version"></span><strong id="cli-new"></strong>
       </button>
+      <span id="cli-context" class="cli-context" hidden></span>
       <small id="monitor-version"></small>
     </div>
   </section>

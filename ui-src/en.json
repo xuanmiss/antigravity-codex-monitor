@@ -788,5 +788,20 @@
   "发回修复失败，请重试": "Could not send back for fixes. Try again.",
   "已发回当前执行器修复。": "Sent back to the current executor for fixes.",
   "转交评审失败，请重试": "Review handoff failed. Try again.",
-  "已创建只读评审。": "Read-only review created."
+  "已创建只读评审。": "Read-only review created.",
+  "多执行器调度与监控": "Multi-agent dispatch & monitor",
+  "已就绪": "Ready",
+  "未安装": "Not installed",
+  "当前默认": "Current default",
+  "设为本对话默认": "Use as chat default",
+  "已设为默认": "Set as default",
+  "模型配置": "Model settings",
+  "多执行器任务控制台": "Multi-Executor Console",
+  "从对话派发任务，或先预设默认执行器与模型。": "Dispatch from a chat, or preset the default executor and model first.",
+  "终端编码与原生审批流程": "Terminal coding and native approvals",
+  "使用本机 Claude Code 配置，可在派单时按任务指定模型": "Uses local Claude Code settings; pick models per task",
+  "DeepSeek Harness，支持工作区与长期目标": "DeepSeek Harness with workspaces and long-term goals",
+  "未检测到执行器": "No executors detected",
+  "对话 {0}": "Chat {0}",
+  "已收到插队指令 · 继续执行中…": "Steer delivered · continuing…"
 }

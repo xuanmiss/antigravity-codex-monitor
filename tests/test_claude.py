@@ -910,6 +910,15 @@ class ClaudeUnitTests(unittest.TestCase):
         self.assertIn('data-route-pick="claude"', html)
         self.assertIn('data-pick="claude"', html)
         self.assertIn('id="claude-official"', html)
+        self.assertIn('<title>Antigravity Monitor</title>', html)
+        self.assertIn('class="brand-emblem"', html)
+        self.assertNotIn('id="brand-medal"', html)
+        self.assertIn('id="brand-executor" hidden', html)
+        self.assertIn('id="cli-context"', html)
+        self.assertIn('id="defaults-claude-status"', html)
+        self.assertIn('class="defaults-groups"', html)
+        self.assertIn('data-home-route=', html)
+        self.assertIn('data-home-model=', html)
 
     @unittest.skipUnless(shutil.which("node") and (ROOT / "ui-src/node_modules/esbuild").exists(), "Node.js + esbuild required")
     def test_ui_three_executor_validation_and_rendering(self):

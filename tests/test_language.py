@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from test_audit_panel import exercise_panel
+from test_audit_panel import PAGE as AUDIT_PAGE, exercise_panel
 from test_multitask_ui import chromium
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -74,6 +74,15 @@ class LanguageTests(unittest.TestCase):
         self.assertEqual(exercise_panel(ROOT/"plugin/ui/app.html", setup + HISTORY_CHOICES), "passed")
 
     @unittest.skipUnless(chromium(), "requires Chromium")
+    def test_neutral_home_context_chrome_and_steer_feedback(self):
+        prefix = AUDIT_PAGE.split("async function run(){", 1)[0].replace(
+            "  if(['set_monitor_executor','list_dsh_models','save_dsh_model_settings'].includes(name))return;",
+            "  if(name==='set_monitor_executor'){state.route_executor=data.params.arguments.executor;return reply(data.id,state);}\n"
+            "  if(name==='list_dsh_models')return reply(data.id,{models:[]});\n"
+            "  if(['save_dsh_model_settings'].includes(name))return;")
+        self.assertEqual(exercise_panel(ROOT / "plugin/ui/app.html", prefix + CONTEXT_CHROME_PAGE), "passed")
+
+    @unittest.skipUnless(chromium(), "requires Chromium")
     def test_reconnect_after_update_without_replaying_install(self):
         setup = PAGE.split("async function start(){", 1)[0].replace(
             "  if(name==='check_monitor_update')return reply(", """
@@ -88,6 +97,107 @@ class LanguageTests(unittest.TestCase):
   }
   if(name==='check_monitor_update')return reply(""")
         self.assertEqual(exercise_panel(ROOT/"plugin/ui/app.html", setup + INTERRUPTED), "passed")
+
+
+CONTEXT_CHROME_PAGE = r"""
+Object.assign(state,{dsh_model_policy:'allow_override',codex_model_policy:'allow_override',
+  global_defaults:{default_executor:'ask',workspace_mode:'worktree',
+    codex:{policy:'inherit_only',speed:'inherit'},dsh:{policy:'inherit_only',allow_subagents:true}}});
+const ownerId='80c4afc9-8ed3-4b86-9648-ba834ac02a53';
+const claudeTurn={turn_id:'c1',dispatch_id:'c1',conversation_id:'chat',executor:'claude',status:'running',
+  worker_running:true,started_ms:Date.now()-5000,started_fmt:'10:00',prompt:'请检查 `登录` 流程',
+  final_message:'',files:[],session_owner:ownerId,events:[
+    {kind:'commentary',text:'插队指令已送达：重点看测试'},
+    {kind:'commentary',text:'我会加上 ` / ` 快捷方式'}]};
+const claudeSession={...first,session_id:'claude-s',dispatch_ids:['c1'],executor:'claude',status:'running',
+  display_title:'修复 `登录` 流程',turns:[claudeTurn]};
+async function run(){
+  frame.src='panel.html';
+  await until(()=>q('#chat-feed .round-pair'),'initial panel');
+  state.sessions=[]; delete state.conversation_id; delete state.route_executor;
+  state.new_chat_defaults=true;
+  state.executors={codex:{available:true,version:'0.180.0'},claude:{available:true,version:'2.1.336'},dsh:{available:true,version:'0.9.0'}};
+  push();
+  await until(()=>q('.empty-executors') && q('.empty-executor-status[data-ready="true"]')
+    && doc().querySelectorAll('.empty-executor-version').length===3,'home data');
+  check(doc().title==='Antigravity Monitor','document title');
+  check(q('.brand-title').textContent==='Antigravity Monitor' && !q('.brand-title').textContent.includes('×'),'neutral brand');
+  check(q('.brand-sub').textContent==='多执行器调度与监控','brand subtitle');
+  check(doc().querySelectorAll('.empty-executor').length===3,'three executor cards');
+  check(q('#route-control').hidden && q('#codex-quota-btn').hidden && q('#model-settings-btn').hidden,'neutral chrome');
+  check(getComputedStyle(q('#cli-context')).display!=='none','neutral footer');
+  check(q('#cli-context').textContent==='Codex 0.180.0 · Claude 2.1.336 · DSH 0.9.0','neutral footer summary');
+  for(const width of [320,1100]){
+    frame.style.width=width+'px'; await wait(40);
+    const cards=[...doc().querySelectorAll('.empty-executor')].map(el=>el.getBoundingClientRect());
+    check(cards.every(r=>r.left>=-1 && r.right<=width+1),'cards inside viewport '+width);
+    check(width===1100 ? new Set(cards.map(r=>Math.round(r.top))).size===1
+      : new Set(cards.map(r=>Math.round(r.left))).size===1,'equal card columns '+width);
+    const footerEl=q('#cli-footer'), footer=footerEl.getBoundingClientRect();
+    check(footer.right<=width+1 && footerEl.scrollWidth<=footerEl.clientWidth+1,'footer fits '+width);
+  }
+  state.language='en'; q('#refresh-btn').click();
+  await until(()=>doc().documentElement.lang==='en','english');
+  check(q('.brand-sub').textContent==='Multi-agent dispatch & monitor','translated brand');
+  check(q('.empty-executor-status').textContent==='Ready','translated status');
+  check(q('#cli-context').textContent==='Codex 0.180.0 · Claude 2.1.336 · DSH 0.9.0','english footer summary');
+  state.language='zh-CN'; q('#refresh-btn').click();
+  await until(()=>doc().documentElement.lang==='zh-CN','chinese');
+
+  state.new_chat_defaults=false; state.conversation_id='chat'; state.route_executor=null; push();
+  await until(()=>!q('#route-control').hidden && q('[data-home-route="claude"]'),'neutral bound route');
+  check(q('#route-options').dataset.slide==='','unselected route thumb');
+  check([...doc().querySelectorAll('[data-route-pick]')].every(button=>button.getAttribute('aria-pressed')==='false'),'all routes unpressed');
+  check(q('#codex-quota-btn').hidden && q('#model-settings-btn').hidden,'neutral bound chrome');
+  q('[data-home-route="claude"]').click();
+  await until(()=>state.route_executor==='claude' && q('#route-options').dataset.slide==='claude','home sets chat default');
+  await until(()=>q('#cli-context').textContent==='Claude Code 2.1.336','claude footer');
+  check(getComputedStyle(q('#cli-badge')).display==='none','codex badge hidden for claude');
+  check(q('#codex-quota-btn').hidden && q('#model-settings-btn').hidden,'claude home chrome');
+
+  state.route_executor='codex'; state.focus_session_id='claude-s'; state.focus_dispatch_id='c1';
+  state.sessions=[claudeSession,{...first,status:'completed',turns:[{...first.turns[0],status:'completed'}]}]; push();
+  await until(()=>q('.steer-pill') && q('.mt-steer'),'claude running view');
+  check(q('.steer-pill').textContent.includes('已收到插队指令'),'running turn steer hint');
+  check(q('.mt-steer').textContent.includes('已收到插队指令'),'deck steer hint');
+  check(q('.live-whisper code') && !q('.live-whisper').textContent.includes('`'),'rich live preview');
+  check(!q('.mt-title').textContent.includes('`'),'deck title without backticks');
+  check(q('#codex-quota-btn').hidden && q('#route-fast').hidden && q('#model-settings-btn').hidden,'claude view hides codex chrome');
+  check(q('#cli-context').textContent==='Claude Code 2.1.336','claude session footer');
+  const owner=q('#session-owner');
+  check(owner && owner.title.includes(ownerId) && !owner.textContent.trim().startsWith('所属对话'),'compact owner pill');
+  check(q('[data-route-pick="codex"]').getAttribute('aria-pressed')==='true','route still codex');
+  delete state.focus_session_id; delete state.focus_dispatch_id;
+
+  state.sessions=[{...first,status:'completed',turns:[{...first.turns[0],executor:'dsh',status:'completed',events:[],files:[]}]}]; push();
+  await until(()=>!q('#model-settings-btn').hidden && q('#model-entry-brand').textContent.trim()==='DSH','dsh model settings');
+  check(q('#codex-quota-btn').hidden && q('#route-fast').hidden,'dsh view hides codex chrome');
+  check(q('#cli-context').textContent==='DSH 0.9.0','dsh footer');
+  check(q('.brand-title').textContent==='Antigravity Monitor' && !q('.brand-title').textContent.includes('×'),'brand stays neutral');
+
+  state.sessions=[{...first,status:'running',turns:[{...first.turns[0],executor:'codex',status:'running',events:[]}]}]; push();
+  await until(()=>!q('#codex-quota-btn').hidden && !q('#route-fast').hidden && q('#model-entry-brand').textContent.trim()==='Codex','codex chrome');
+  check(!q('#model-settings-btn').hidden,'codex model button');
+  check(q('#cli-footer').dataset.context==='codex' && getComputedStyle(q('#cli-context')).display==='none','codex footer context');
+
+  q('#defaults-btn').click();
+  await until(()=>q('#defaults-dialog').open,'defaults wide');
+  check(doc().querySelectorAll('.defaults-group').length===3,'defaults executor groups');
+  check(q('#defaults-claude-status').textContent==='已就绪' && q('#defaults-claude-version').textContent==='v2.1.336','defaults claude summary');
+  check(q('#defaults-body').scrollWidth<=q('#defaults-body').clientWidth+1,'defaults wide overflow');
+  q('#defaults-dialog .choice-later').click();
+  await until(()=>!q('#defaults-dialog').open,'defaults closed');
+  frame.style.width='320px'; await wait(40);
+  q('#more-btn').click();
+  q('[data-target="defaults-btn"]').click();
+  await until(()=>q('#defaults-dialog').open,'defaults narrow');
+  check(q('#defaults-body').scrollWidth<=q('#defaults-body').clientWidth+1,'defaults narrow overflow');
+  const dialogBox=q('#defaults-dialog').getBoundingClientRect();
+  check(dialogBox.left>=0 && dialogBox.right<=320 && dialogBox.bottom<=640,'defaults narrow bounds');
+  q('#defaults-dialog .choice-later').click();
+}
+run().then(()=>document.body.dataset.result='passed',e=>document.body.dataset.result=String(e.stack));
+</script>"""
 
 
 HISTORY_CHOICES = r'''
