@@ -1922,9 +1922,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         action = {"/api/language": "language", "/api/conversation/delete": "delete", "/api/dispatch/stop": "stop",
                   "/api/dispatch/continue": "continue", "/api/dispatch/native":"native", "/api/dispatch/steer": "steer",
+                  "/api/dispatch/handoff": "handoff",
                   "/api/dispatch/question/reply": "question_reply", "/api/dispatch/compact": "compact",
                   "/api/update/install": "update", "/api/update/cli": "update", "/api/update/dismiss": "update"}.get(self.path)
-        reply_action = action in ("continue", "question_reply", "steer", "native")
+        reply_action = action in ("continue", "question_reply", "steer", "native", "handoff")
         if not action:
             self.send_error(404)
             return
@@ -1990,6 +1991,20 @@ class DashboardHandler(BaseHTTPRequestHandler):
                         claude_model=data.get("claude_model"),
                         dsh_model=data.get("dsh_model"), dsh_allow_subagents=data.get("dsh_allow_subagents"))
                 result = {"dispatch_receipt": receipt, "requested": True}
+            elif action == "handoff":
+                source = routing.identity(data.get("source_dispatch_id"))
+                with routing.connection() as db:
+                    owner = db.execute("SELECT conversation FROM jobs WHERE id=?", (source,)).fetchone() if db else None
+                if not owner or data.get("conversation_id", owner[0]) != owner[0]:
+                    raise ValueError(localize("当前对话找不到该源派单"))
+                from followup_hook import receipt_filename
+                receipt = routing.handoff_monitor_dispatch(source, data.get("target_executor"),
+                    data.get("instruction", ""), dispatch_id=data.get("dispatch_id", ""),
+                    conversation_id=owner[0],
+                    expected_source_revision=data.get("expected_source_revision", ""),
+                    followup_mode=data.get("followup_mode", ""))
+                result = {"dispatch_receipt": receipt,
+                          "followup_artifact": receipt_filename(receipt["dispatch_id"]), "requested": True}
             elif action == "steer":
                 target = routing.identity(data.get("dispatch_id"))
                 with routing.connection() as db:
