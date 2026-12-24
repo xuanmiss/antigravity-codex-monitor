@@ -3908,9 +3908,9 @@ function settingsFor(executor: Executor, useGlobal = false) {
     const g = state.global_defaults[executor];
     if (executor === 'dsh') {
       const dg = state.global_defaults.dsh;
-      return {policy: dg.policy, model: dg.model, effort: dg.effort, allow_subagents: dg.allow_subagents ?? true, managed: false, requested: null};
+      return {policy: dg?.policy ?? 'inherit_only', model: dg?.model ?? null, effort: dg?.effort ?? null, allow_subagents: dg?.allow_subagents ?? true, managed: false, requested: null};
     }
-    return {policy: g.policy, model: g.model, effort: g.effort, allow_subagents: true, managed: !!state.model_policy_managed, requested: null};
+    return {policy: g?.policy ?? 'inherit_only', model: g?.model ?? null, effort: g?.effort ?? null, allow_subagents: true, managed: !!state.model_policy_managed, requested: null};
   }
   if (executor === 'dsh') return {policy: state.dsh_model_policy, model: state.default_dsh_model,
     effort: state.next_dsh_effort, allow_subagents: state.dsh_allow_subagents ?? true, managed: false, requested: null};
@@ -4435,7 +4435,7 @@ function syncDefaultsDialog(): void {
   for (const btn of dialog.querySelectorAll<HTMLButtonElement>('[data-default-exec]')) {
     const val = btn.dataset.defaultExec!;
     btn.setAttribute('aria-pressed', String(val === curExec));
-    btn.disabled = choiceBusy || (val !== 'ask' && !state.executors?.[val as Executor]?.available);
+    btn.disabled = choiceBusy || (val !== 'ask' && val !== 'auto' && !state.executors?.[val as Executor]?.available);
   }
   for (const btn of dialog.querySelectorAll<HTMLButtonElement>('[data-default-ws]')) {
     btn.setAttribute('aria-pressed', String(btn.dataset.defaultWs === curWs));
@@ -4447,8 +4447,8 @@ function syncDefaultsDialog(): void {
   }
   const formatSummary = (exec: Executor) => {
     const s = settingsFor(exec, true);
-    const m = s.policy === 'allow_override' ? (s.model || tr("自定义")) : tr("跟随配置");
-    const e = s.effort || tr("智能分档");
+    const m = s?.policy === 'allow_override' ? (s.model || tr("自定义")) : tr("跟随配置");
+    const e = s?.effort || tr("智能分档");
     return tr('{0}，思考强度：{1}',m,e);
   };
   const cs = document.getElementById('defaults-codex-summary');
