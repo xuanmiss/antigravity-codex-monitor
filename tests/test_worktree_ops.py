@@ -115,6 +115,7 @@ class WorktreeOpsTests(unittest.TestCase):
             return routing.prepare("room", did, "task", str(self.project), executor="codex", **kwargs)
 
     def submit_pending(self, did):
+        routing.save_global_defaults(default_executor="ask")
         with patch.object(routing, "spawn_worker", return_value=_Proc()):
             return routing.prepare("room", did, "task", str(self.project))
 

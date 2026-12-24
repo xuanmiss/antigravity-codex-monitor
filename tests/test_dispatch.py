@@ -534,6 +534,8 @@ class DispatchTests(unittest.TestCase):
         self.enter_context(patch.dict(os.environ, CODEX_HOME=self.cwd, ANTIGRAVITY_MONITOR_CODEX_TRANSPORT="exec"))
         self.enter_context(patch.object(routing, "executable", side_effect=lambda ex: ex))
         self.enter_context(patch.object(routing, "discover_executable", return_value=None))
+        if self._testMethodName != "test_legacy_db_reads_before_migration_and_speed_survives_restart":
+            routing.save_global_defaults(default_executor="ask")
         # Planning probes Git before spawning a worker. Only mock the launchers.
         real_popen = subprocess.Popen
         self.spawn = MagicMock()

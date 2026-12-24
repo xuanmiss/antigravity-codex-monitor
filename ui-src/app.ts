@@ -163,7 +163,7 @@ type DashboardState = {
   model_policy_managed?: boolean;
   next_codex_effort?: string | null;
   default_codex_model?: string | null;
-  default_executor?: 'ask' | Executor;
+  default_executor?: 'auto' | 'ask' | Executor;
   workspace_mode?: WorkspaceMode;
   default_workspace_mode?: WorkspaceMode;
   dsh_defaults?: DshOptions;
@@ -172,7 +172,7 @@ type DashboardState = {
     codex_transport?: CodexTransport;
     dsh_receipt?: 'normal' | 'silent';
     receipt_revision?: number;
-    default_executor: 'ask' | Executor;
+    default_executor: 'auto' | 'ask' | Executor;
     workspace_mode: WorkspaceMode;
     codex: { policy: 'inherit_only' | 'allow_override'; model: string | null; effort: string | null; speed: CodexSpeed };
     dsh: { policy: 'inherit_only' | 'allow_override'; model: string | null; effort: string | null; allow_subagents: boolean };
@@ -3889,7 +3889,7 @@ let toolbarModelExecutor: Executor | null = null;
 let dialogModelExecutor: Executor = 'codex';
 let dialogGlobalDefaults = false;
 let openModelSettingsFn: ((executor: Executor, pending?: string, empty?: boolean, globalDefaults?: boolean) => void) | null = null;
-type DefaultsDraft = { codex_transport?: CodexTransport; default_executor?: 'ask' | Executor; workspace_mode?: WorkspaceMode; codex_speed?: CodexSpeed;
+type DefaultsDraft = { codex_transport?: CodexTransport; default_executor?: 'auto' | 'ask' | Executor; workspace_mode?: WorkspaceMode; codex_speed?: CodexSpeed;
   dsh_receipt?: 'normal'|'silent'; receipt_revision?: number };
 let defaultsDraft: DefaultsDraft = {};
 
@@ -4417,7 +4417,7 @@ function syncDefaultsDialog(): void {
   const dialog = document.getElementById('defaults-dialog') as HTMLDialogElement | null;
   if (!dialog || !dialog.open) return;
   const g = state.global_defaults;
-  const curExec = defaultsDraft.default_executor ?? g?.default_executor ?? state.default_executor ?? 'ask';
+  const curExec = defaultsDraft.default_executor ?? g?.default_executor ?? state.default_executor ?? 'auto';
   const curWs = defaultsDraft.workspace_mode ?? g?.workspace_mode ?? state.default_workspace_mode ?? 'worktree';
   const curSpeed = defaultsDraft.codex_speed ?? g?.codex?.speed ?? 'inherit';
   const transport = document.getElementById('defaults-transport');
@@ -4510,7 +4510,7 @@ function wireDefaultsDialog(): void {
     }
     const execBtn = target.closest<HTMLButtonElement>('[data-default-exec]');
     if (execBtn && !execBtn.disabled) {
-      defaultsDraft.default_executor = execBtn.dataset.defaultExec as 'ask' | Executor;
+      defaultsDraft.default_executor = execBtn.dataset.defaultExec as 'auto' | 'ask' | Executor;
       syncDefaultsDialog();
       return;
     }
@@ -4540,7 +4540,7 @@ function wireDefaultsDialog(): void {
       if (choiceBusy || !dialog.open || dialog.dataset.conversation !== (state.conversation_id || '')) return;
       modelError = '';
       const g = state.global_defaults;
-      const savedExec = g?.default_executor ?? state.default_executor ?? 'ask';
+      const savedExec = g?.default_executor ?? state.default_executor ?? 'auto';
       const savedWs = g?.workspace_mode ?? state.default_workspace_mode ?? 'worktree';
       const savedSpeed = g?.codex?.speed ?? 'inherit';
       const globalChanges: Record<string, unknown> = {};

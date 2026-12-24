@@ -149,6 +149,7 @@ class DefaultsAndInPlaceTests(unittest.TestCase):
         self.assertEqual(self.plan("read-latest").directory, self.repo)
 
     def test_checkout_speed_preview_respects_pending_auto_hint_and_fixed_mode(self):
+        routing.save_global_defaults(default_executor="ask")
         checkout = workspace.checkout_path(workspace.scratch_root(), "manual", self.repo)
         checkout.mkdir(parents=True)
         routing.save_workspace_mode("manual", "auto")
@@ -221,7 +222,16 @@ class DefaultsAndInPlaceTests(unittest.TestCase):
         self.assertEqual((new / "file").read_text(), "in progress")
 
     def test_default_executor_and_full_preset_inheritance(self):
-        # Default 'ask': new chat stays pending when both executors are available
+        # Fresh DB defaults to 'auto' (smart non-blocking selection, no pending modal)
+        self.assertEqual(routing.context_state("fresh")["default_executor"], "auto")
+        r_auto = routing.prepare("chat-smart-default", "d-auto", "implement backend api", str(self.repo))
+        self.assertEqual(r_auto["status"], "running")
+        self.assertEqual(r_auto["executor"], "codex")
+        self.assertIsNone(routing.context_state("chat-smart-default")["pending_choice"])
+        self.finish("d-auto")
+
+        # Explicit 'ask' mode still keeps new chats pending when multiple executors are available
+        routing.save_global_defaults(default_executor="ask")
         r0 = routing.prepare("chat-ask", "d0", "hello", str(self.repo))
         self.assertEqual(r0["status"], "pending")
 
@@ -299,6 +309,38 @@ class DefaultsAndInPlaceTests(unittest.TestCase):
             r1 = routing.prepare("chat-fb", "fb1", "task", str(self.repo))
             self.assertEqual(r1["status"], "running")
             self.assertEqual(r1["executor"], "codex")
+
+    def test_auto_select_executor_heuristics_and_no_route_lock(self):
+        all_exec = ["codex", "dsh", "claude"]
+        self.assertIsNone(routing.auto_select_executor([], prompt="anything"))
+        self.assertEqual(routing.auto_select_executor(["dsh"], prompt="fix bug"), "dsh")
+        # Explicit executor-specific parameter signals
+        self.assertEqual(routing.auto_select_executor(all_exec, prompt="fix bug", claude_model="sonnet"), "claude")
+        self.assertEqual(routing.auto_select_executor(all_exec, prompt="fix bug", dsh_mode="goal"), "dsh")
+        self.assertEqual(routing.auto_select_executor(all_exec, prompt="review css", codex_speed="fast"), "codex")
+        # Intent heuristics (including word-boundary safety: 'ui' must NOT match 'build'/'suite')
+        self.assertEqual(routing.auto_select_executor(all_exec, prompt="/goal monitor overnight"), "dsh")
+        self.assertEqual(routing.auto_select_executor(all_exec, prompt="定时跑巡检"), "dsh")
+        self.assertEqual(routing.auto_select_executor(all_exec, prompt="Review CSS layout", mode="read-only"), "claude")
+        self.assertEqual(routing.auto_select_executor(all_exec, prompt="写一份前端界面方案"), "claude")
+        self.assertEqual(routing.auto_select_executor(all_exec, prompt="Run build and test suite"), "codex")
+        self.assertEqual(routing.auto_select_executor(all_exec, prompt="Implement SQL migration script"), "codex")
+        # Fallback when preferred executor is unavailable
+        self.assertEqual(routing.auto_select_executor(["codex", "dsh"], prompt="Review UI"), "codex")
+        self.assertEqual(routing.auto_select_executor(["claude", "codex"], prompt="/goal overnight"), "claude")
+
+        # Two independent tasks in the same auto-mode conversation auto-route without locking routes
+        routing.save_global_defaults(default_executor="auto", workspace_mode="worktree")
+        with patch.object(routing, "executable", side_effect=lambda name: name in ("codex", "claude", "dsh")):
+            r_review = routing.prepare("chat-multi", "m1", "Review architecture doc", str(self.repo), mode="read-only")
+            r_code = routing.prepare("chat-multi", "m2", "Run build and test suite", str(self.repo), mode="write")
+            self.assertEqual(r_review["executor"], "claude")
+            self.assertEqual(r_code["executor"], "codex")
+            self.assertIsNone(routing.context_state("chat-multi")["route_executor"])
+            # Explicit manual selection locks the route for subsequent tasks
+            routing.choose("chat-multi", "dsh")
+            r_locked = routing.prepare("chat-multi", "m3", "Run build and test suite", str(self.repo), mode="write")
+            self.assertEqual(r_locked["executor"], "dsh")
 
 
 if __name__ == "__main__":

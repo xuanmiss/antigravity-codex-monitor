@@ -26,7 +26,7 @@ import dsh_options
 
 ROOT = pathlib.Path(__file__).resolve().parent
 EXECUTORS = ("codex", "dsh", "claude")
-DEFAULT_EXECUTORS = ("ask", "codex", "dsh", "claude")
+DEFAULT_EXECUTORS = ("auto", "ask", "codex", "dsh", "claude")
 WORKSPACE_MODES = ("auto", "in-place", "worktree")
 EFFORTS = ("low", "medium", "high", "xhigh", "max", "ultra", "persistent")
 CODEX_SPEEDS = ("inherit", "fast", "standard")
@@ -346,7 +346,7 @@ def _ensure_schema(db):
             or not _has_column(db, "jobs", "requested_workspace_mode")):
         db.execute("""CREATE TABLE IF NOT EXISTS global_defaults (
             id INTEGER PRIMARY KEY CHECK(id=1),
-            default_executor TEXT NOT NULL DEFAULT 'ask',
+            default_executor TEXT NOT NULL DEFAULT 'auto',
             workspace_mode TEXT NOT NULL DEFAULT 'worktree')""")
         if not _has_column(db, "new_chat_model_settings", "speed"):
             db.execute("ALTER TABLE new_chat_model_settings ADD COLUMN speed TEXT NOT NULL DEFAULT 'inherit'")
@@ -362,7 +362,7 @@ def _ensure_schema(db):
             if name not in {row["name"] for row in db.execute("PRAGMA table_info(jobs)")}:
                 db.execute(f"ALTER TABLE jobs ADD COLUMN {name} TEXT")
         if "default_executor" not in {row["name"] for row in db.execute("PRAGMA table_info(conversation_settings)")}:
-            db.execute("ALTER TABLE conversation_settings ADD COLUMN default_executor TEXT NOT NULL DEFAULT 'ask'")
+            db.execute("ALTER TABLE conversation_settings ADD COLUMN default_executor TEXT NOT NULL DEFAULT 'auto'")
         db.execute("CREATE INDEX IF NOT EXISTS project_writes ON jobs(conversation,workspace_source,started) WHERE mode='write'")
         db.execute("CREATE INDEX IF NOT EXISTS checkout_source ON jobs(workspace_checkout,started) WHERE workspace_checkout IS NOT NULL")
         db.execute("PRAGMA user_version=18")
@@ -688,21 +688,21 @@ def codex_transport(db):
 
 def global_defaults(db):
     if db is None or db.execute("PRAGMA user_version").fetchone()[0] < 17 or not _has_table(db, "global_defaults"):
-        return "ask", "worktree"
+        return "auto", "worktree"
     row = db.execute("SELECT default_executor, workspace_mode FROM global_defaults WHERE id=1").fetchone()
     if not row:
-        return "ask", "worktree"
-    executor = row[0] if row[0] in DEFAULT_EXECUTORS else "ask"
+        return "auto", "worktree"
+    executor = row[0] if row[0] in DEFAULT_EXECUTORS else "auto"
     ws_mode = row[1] if row[1] in WORKSPACE_MODES else "worktree"
     return executor, ws_mode
 
 
 def conversation_default_executor(db, conversation):
     if db is None or not _has_column(db, "conversation_settings", "default_executor"):
-        return "ask"
+        return "auto"
     row = db.execute("SELECT default_executor FROM conversation_settings WHERE conversation=?",
                      (conversation,)).fetchone()
-    return row[0] if row and row[0] in DEFAULT_EXECUTORS else "ask"
+    return row[0] if row and row[0] in DEFAULT_EXECUTORS else "auto"
 
 
 def conversation_workspace_mode(db, conversation):
@@ -2193,11 +2193,19 @@ def prepare(conversation, job_id, prompt, cwd, mode=None, effort="medium", resum
             if codex_model and POLICY_ENV in os.environ:
                 require_override(conversation_settings(db, conversation)[0])
             return _dispatch_receipt(db, conversation, job_id, replayed=True)
-        effective = effective_executor(route, available, conversation_default_executor(db, conversation))
+        default_exec = conversation_default_executor(db, conversation)
+        effective = effective_executor(
+            route, available, default_exec,
+            prompt=prompt, mode=mode, dsh_mode=dsh_mode,
+            codex_speed=codex_speed, codex_model=codex_model,
+            dsh_model=dsh_model, claude_model=claude_model,
+        )
         # In Ask mode the panel is the only way to choose the first executor.
-        # Keep the policy on the pending job. check_start revalidates DSH and Sidecar.
+        # In Auto mode, do not permanently lock routes to the first picked executor.
         if effective and effective == route:
             start_job(db, job_id, route)
+        elif effective and default_exec == "auto" and len(available) > 1:
+            start_job(db, job_id, effective)
         elif effective:
             start_selected(db, conversation, effective, job_id)
         else:
@@ -2243,12 +2251,83 @@ def start_selected(db, conversation, executor, job_id, *, panel_receipt=None):
     db.execute("INSERT OR REPLACE INTO routes VALUES (?,?)", (conversation, executor))
 
 
-def effective_executor(saved, available, default_executor="ask"):
+_GOAL_AUTO_RE = re.compile(
+    r"(?:/goal\b|\bschedule\b|\bcron\b|\bovernight\b|autonomous\s+goal|定时|长期目标)",
+    re.IGNORECASE,
+)
+_CLAUDE_AUTO_RE = re.compile(
+    r"(?:\breview\b|\baudit\b|\bui\b|\bcss\b|\bhtml\b|\breadme\b|评审|审查|架构|设计|方案|前端|界面|样式|布局|排版|文档|总结)",
+    re.IGNORECASE,
+)
+
+
+def auto_select_executor(
+    available,
+    *,
+    prompt="",
+    mode=None,
+    dsh_mode=None,
+    codex_speed=None,
+    codex_model=None,
+    dsh_model=None,
+    claude_model=None,
+):
+    """Deterministically pick an available executor for a task without blocking."""
+    if not available:
+        return None
+    if len(available) == 1:
+        return available[0]
+    if claude_model and "claude" in available:
+        return "claude"
+    if (dsh_model or dsh_mode == "goal") and "dsh" in available:
+        return "dsh"
+    if (codex_model or codex_speed in ("fast", "standard")) and "codex" in available:
+        return "codex"
+    text = prompt or ""
+    if _GOAL_AUTO_RE.search(text):
+        order = ("dsh", "claude", "codex")
+    elif mode == "read-only" or _CLAUDE_AUTO_RE.search(text):
+        order = ("claude", "codex", "dsh")
+    else:
+        order = ("codex", "claude", "dsh")
+    for candidate in order:
+        if candidate in available:
+            return candidate
+    return available[0]
+
+
+def effective_executor(
+    saved,
+    available,
+    default_executor="auto",
+    *,
+    prompt="",
+    mode=None,
+    dsh_mode=None,
+    codex_speed=None,
+    codex_model=None,
+    dsh_model=None,
+    claude_model=None,
+):
     if saved in available or (saved and discover_executable(saved)):
         return saved
     if default_executor in available:
         return default_executor
-    return available[0] if len(available) == 1 else None
+    if default_executor == "ask":
+        return available[0] if len(available) == 1 else None
+    if default_executor == "auto":
+        return auto_select_executor(
+            available, prompt=prompt, mode=mode, dsh_mode=dsh_mode,
+            codex_speed=codex_speed, codex_model=codex_model,
+            dsh_model=dsh_model, claude_model=claude_model,
+        )
+    if len(available) == 1:
+        return available[0]
+    return auto_select_executor(
+        available, prompt=prompt, mode=mode, dsh_mode=dsh_mode,
+        codex_speed=codex_speed, codex_model=codex_model,
+        dsh_model=dsh_model, claude_model=claude_model,
+    )
 
 
 def cancel_pending(conversation, job_id, *, reason=""):
@@ -2580,7 +2659,7 @@ def context_with_cli(conversation):
             "dsh_model_policy": dsh_policy, "default_dsh_model": dsh_model, "next_dsh_effort": dsh_effort,
             "dsh_allow_subagents": bool(dsh_allow_subagents),
             "codex_model_policy": policy, "model_policy_managed": POLICY_ENV in os.environ,
-            "default_codex_model": default_model, "route_executor": effective_executor(route, available),
+            "default_codex_model": default_model, "route_executor": effective_executor(route, available, "ask"),
             "default_executor": default_exec, "workspace_mode": ws_mode, "default_workspace_mode": default_ws_mode,
             "dsh_options": opts, "dsh_defaults": defaults,
             "global_defaults": {"default_executor": default_exec, "workspace_mode": default_ws_mode,

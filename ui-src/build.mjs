@@ -1215,12 +1215,13 @@ ${dshLicense}
         <section class="model-section" aria-labelledby="defaults-exec-label">
           <div class="model-field-heading"><span id="defaults-exec-label">默认执行器</span></div>
           <div id="defaults-exec" class="defaults-seg" role="group" aria-labelledby="defaults-exec-label">
-            <button type="button" data-default-exec="ask" aria-pressed="true">首单询问</button>
+            <button type="button" data-default-exec="auto" aria-pressed="true">智能选择</button>
             <button type="button" data-default-exec="codex" aria-pressed="false">Codex</button>
             <button type="button" data-default-exec="dsh" aria-pressed="false">DSH</button>
             <button type="button" data-default-exec="claude" aria-pressed="false">Claude</button>
+            <button type="button" data-default-exec="ask" aria-pressed="false">首单询问</button>
           </div>
-          <small class="model-note">选定执行器后，新对话首单直接启动。只有一个可用时会自动使用它。</small>
+          <small class="model-note">智能选择会根据任务类型自动挑选可用执行器，不会弹窗阻塞；选定固定执行器后直接启动；首单询问会挂起等待面板确认。</small>
         </section>
         <section class="model-section" aria-labelledby="defaults-ws-label">
           <div class="model-field-heading"><span id="defaults-ws-label">默认工作区（Git 仓库）</span></div>

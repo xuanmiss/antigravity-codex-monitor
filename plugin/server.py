@@ -179,7 +179,8 @@ def _state_error(exc):
         "mode. "
         "Submit prompt with a fresh dispatch_id for each new run. Reuse that ID only to recover the original "
         "receipt, which identifies the actual executor and status. The first dispatch uses the chat's default "
-        "or the sole available executor. Ask mode with both available requires a panel choice. "
+        "(smart auto selection with no blocking modal by default) or the sole available executor. Only explicit "
+        "Ask mode with multiple executors requires a panel choice. "
         "For an explicit change, call set_monitor_executor first. Stop if it fails. "
         "Use continue_monitor_dispatch for a reply to a finished dispatch, steer_monitor_dispatch for a running "
         "turn, and reply_to_monitor_question for a pending question. "
@@ -1504,7 +1505,7 @@ def save_new_chat_models(
     title="保存新对话全局默认配置 / Save new chat global defaults",
     description=(
         "Panel-UI-only tool (visibility=['app']). Persist machine-wide defaults for future conversations: "
-        "default_executor (ask, codex, dsh, claude), workspace_mode (auto, worktree, in-place), and codex_speed (inherit, standard, fast). "
+        "default_executor (auto, codex, dsh, claude, ask), workspace_mode (auto, worktree, in-place), and codex_speed (inherit, standard, fast). "
         "codex_transport applies to subsequent Codex launches in all chats. "
         "The DSH completion receipt applies to new tasks in every inheriting chat."
     ),
@@ -1515,7 +1516,7 @@ def save_global_defaults(
     dsh_defaults: Annotated[dict | None, Field(description="Default DSH workspace, execution mode and goal limits.")] = None,
     chat_dsh: Annotated[dict | None, Field(description="DSH workspace, execution mode and goal limits for this chat.")] = None,
     default_executor: Annotated[
-        str | None, Field(description="Default executor for new chats: ask, codex, dsh, or claude. Null preserves the saved value.")
+        str | None, Field(description="Default executor for new chats: auto (smart non-blocking selection), codex, dsh, claude, or ask. Null preserves the saved value.")
     ] = None,
     workspace_mode: Annotated[
         str | None, Field(description="Default workspace mode for new chats: auto, worktree or in-place. Null preserves the saved value.")
