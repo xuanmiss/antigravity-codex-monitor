@@ -304,6 +304,8 @@ let expandedKeys = new Set<string>();
 let userToggledTraces = new Map<string, boolean>();
 let compactListHtml: string | null = null;
 let wideListHtml: string | null = null;
+const expandedSidebarGroups = new Set<string>();
+const SIDEBAR_GROUP_PREVIEW_LIMIT = 5;
 let userToggledGroups = new Map<string, boolean>();
 let settingRequest = 0;
 let choiceBusy = false;
@@ -551,12 +553,50 @@ function latestTaskActivity(s: Session): {text: string; waiting?: boolean} {
   return {text: exec === 'dsh' ? tr("等待 DSH 返回首条活动…") : exec === 'claude' ? tr("等待 Claude 返回首条活动…") : tr("等待 Codex 启动并写入活动…"), waiting:true};
 }
 
-function taskTitle(session: Session): string {
+function rawTaskFirstLine(session: Session): string {
   if (session.display_title) return session.display_title;
   const firstLine = (session.turns[0]?.prompt || '').trim().split('\n', 1)[0].trim();
-  const shortened = firstLine.replace(/^请(?=.{2})/u, '')
-    .replace(/^在当前工作目录中[，,]\s*(?=(?:读取|检查|定位)(?:文件|README))/u, '');
-  return shortened || firstLine || executorLabel(session.executor) + tr(" 任务");
+  return firstLine.replace(/^请(?=.{2})/u, '')
+    .replace(/^在当前工作目录中[，,]\s*(?=(?:读取|检查|定位)(?:文件|README))/u, '') || firstLine;
+}
+
+function isHandoffReviewPrompt(firstLine: string, firstTurn?: Turn): boolean {
+  return !!firstTurn?.handoff_source_dispatch
+    || /^你是\s*(?:Codex|Claude|DSH)\s*只读评审/u.test(firstLine)
+    || /^You are a read-only\b/i.test(firstLine);
+}
+
+function handoffReviewSummary(session: Session): string {
+  const firstTurn = session.turns[0];
+  const sourceId = firstTurn?.handoff_source_dispatch;
+  if (sourceId) {
+    const srcSession = (state.sessions || []).find(s =>
+      s !== session && (s.dispatch_ids?.includes(sourceId) || s.turns.some(t => t.dispatch_id === sourceId)));
+    if (srcSession) {
+      const srcLine = rawTaskFirstLine(srcSession).replace(/`/g, '').replace(/\s+/g, ' ').trim();
+      if (srcLine && !isHandoffReviewPrompt(srcLine, srcSession.turns[0])) {
+        return srcLine.length > 48 ? srcLine.slice(0, 48).trimEnd() + '…' : srcLine;
+      }
+    }
+  }
+  const prompt = firstTurn?.prompt || '';
+  const focus = prompt.match(/(?:评审重点|用户补充说明|Review focus|User note)\s*[:：]\s*([^\n]+)/i);
+  if (focus?.[1]) {
+    const cleaned = focus[1].replace(/`/g, '').replace(/\s+/g, ' ').trim();
+    if (cleaned) return cleaned.length > 48 ? cleaned.slice(0, 48).trimEnd() + '…' : cleaned;
+  }
+  if (firstTurn?.handoff_source_executor) return executorLabel(firstTurn.handoff_source_executor);
+  return session.project || executorLabel(session.executor);
+}
+
+function taskTitle(session: Session): string {
+  if (session.display_title) return session.display_title;
+  const firstTurn = session.turns[0];
+  const shortened = rawTaskFirstLine(session);
+  if (isHandoffReviewPrompt(shortened, firstTurn)) {
+    return tr("只读评审 · {0}", handoffReviewSummary(session));
+  }
+  return shortened || executorLabel(session.executor) + tr(" 任务");
 }
 
 function cleanDeckTitle(session: Session): string {
@@ -2238,11 +2278,19 @@ function renderMultiTaskDeck(cohort: Session[], retainedMeters: Set<string>, now
     deck.hidden = !active;
     deck.classList.toggle('is-deck-expanded', deckExpanded);
   }
+  const hasAttention = (s: Session) => s.status === 'running' || s.status === 'pending'
+    || s.status === 'failed' || s.status === 'aborted' || s.turns.some(t => t.pending_questions?.length);
+  const anyAttention = cohort.some(hasAttention);
+  const historyDoneCount = anyAttention ? cohort.filter(s => !hasAttention(s) && rowKey(s) !== selectedKey).length : 0;
   const expand = document.getElementById('mt-expand-btn');
   if (expand) {
     expand.hidden = folded || !active;
     expand.setAttribute('aria-expanded', String(deckExpanded));
-    expand.textContent = deckExpanded ? tr("收起") : tr("展开全部");
+    if (historyDoneCount > 0) {
+      expand.textContent = deckExpanded ? tr("仅看活跃") : tr("查看全部 ({0})", cohort.length);
+    } else {
+      expand.textContent = deckExpanded ? tr("收起") : tr("展开全部");
+    }
   }
   if (!list) return;
   if (!active) {
@@ -2270,6 +2318,7 @@ function renderMultiTaskDeck(cohort: Session[], retainedMeters: Set<string>, now
     const t = s.turns.at(-1);
     const [statusClass, label] = taskStatuses.get(s.status) || taskStatuses.get('unverified')!;
     const selected = rowKey(s) === selectedKey;
+    const isHistoryDone = historyDoneCount > 0 && !hasAttention(s) && !selected;
     const activity = latestTaskActivity(s);
     let status = tr(label);
     let progress = '';
@@ -2294,7 +2343,7 @@ function renderMultiTaskDeck(cohort: Session[], retainedMeters: Set<string>, now
     const card = existing.get(previousKey) || document.createElement('button');
     existing.delete(previousKey);
     card.type = 'button';
-    card.className = 'mt-card' + (selected ? ' is-selected' : '') + (s===featured?' featured':'');
+    card.className = 'mt-card' + (selected ? ' is-selected' : '') + (s===featured?' featured':'') + (isHistoryDone ? ' is-history-done' : '');
     card.dataset.sid = s.session_id;
     card.dataset.row = rowKey(s);
     card.dataset.executor = executor;
@@ -2430,13 +2479,30 @@ function render(focusedTurn?: Turn, cohort = computeMultiTaskCohort(state.sessio
   // invalidate either layout or the duplicate-title/time disambiguation.
   const picker = document.getElementById('task-picker') as HTMLDetailsElement | null;
   const sideEl = document.getElementById('side-list');
-  const menusKey = (picker || sideEl) && JSON.stringify([language, new Date().toDateString(), selectedKey, state.history_session_ids,
-    [...userToggledGroups], list.map(s => [rowKey(s), s.project_key, s.project, s.project_root, s.cwd,
+  const menusKey = (picker || sideEl) && JSON.stringify([language, new Date().toDateString(), selectedKey, searchQuery,
+    state.history_session_ids, [...userToggledGroups], [...expandedSidebarGroups], list.map(s => [rowKey(s), s.project_key, s.project, s.project_root, s.cwd,
       s.executor, s.direction, s.status, taskTitle(s), s.turns.length, s.turns[0]?.started_ms, s.turns.at(-1)?.workspace_kind,
       s.turns.length ? turnModel(s.turns[s.turns.length - 1]) : s.model, !!s.dispatch_ids?.length, waitingBadge(s)]),
     list.length === sessions.length ? [] : sessions.map(s => [rowKey(s), s.project_key || s.cwd || s.project, taskTitle(s), s.turns[0]?.started_ms])]);
   const menusChanged = !!menusKey && menusKey !== previousMenusKey;
   if (menusKey) previousMenusKey = menusKey;
+  const visibleGroupSessions = (g: ProjectGroup) => {
+    if (searchQuery || expandedSidebarGroups.has(g.key) || g.sessions.length <= SIDEBAR_GROUP_PREVIEW_LIMIT) {
+      return {items: g.sessions, hiddenCount: 0, canCollapse: !searchQuery && g.sessions.length > SIDEBAR_GROUP_PREVIEW_LIMIT && expandedSidebarGroups.has(g.key)};
+    }
+    const pinned = new Set<string>();
+    for (const s of g.sessions) {
+      if (s.status !== 'completed' || rowKey(s) === selectedKey || s.turns.some(t => t.pending_questions?.length)) {
+        pinned.add(rowKey(s));
+      }
+    }
+    for (const s of g.sessions) {
+      if (pinned.size >= SIDEBAR_GROUP_PREVIEW_LIMIT) break;
+      pinned.add(rowKey(s));
+    }
+    const items = g.sessions.filter(s => pinned.has(rowKey(s)));
+    return {items, hiddenCount: Math.max(0, g.sessions.length - items.length), canCollapse: false};
+  };
   const groupOpen = (g: ProjectGroup, index: number) => userToggledGroups.get('proj:' + g.key)
     ?? (g.hasRunning || index === 0 || g.sessions.some(s => rowKey(s) === selectedKey));
   if (menusChanged && picker) {
@@ -2447,12 +2513,20 @@ function render(focusedTurn?: Turn, cohort = computeMultiTaskCohort(state.sessio
     trigger.innerHTML = active ? `${avatar(active)}<span class="task-trigger-title">${esc(taskTitle(active))}</span>${sessionWsTag(active)}${waitingBadge(active) || `<span class="task-count">${tr("{0}轮", active.turns.length)}</span>`}`
       : `<span class="task-trigger-title">${tr("暂无历史任务")}</span>`;
     const menu = document.getElementById('task-options')!;
-    const html = groups.map((g, i) => `<details class="task-section" data-key="proj:${esc(g.key)}" ${groupOpen(g, i) ? 'open' : ''}>
+    const html = groups.map((g, i) => {
+      const {items, hiddenCount, canCollapse} = visibleGroupSessions(g);
+      const moreBtn = hiddenCount > 0
+        ? `<button type="button" class="side-more-btn" data-side-more="${esc(g.key)}">${tr("展开其余 {0} 条历史", hiddenCount)}</button>`
+        : canCollapse
+          ? `<button type="button" class="side-more-btn" data-side-more="${esc(g.key)}">${tr("收起较早历史")}</button>`
+          : '';
+      return `<details class="task-section" data-key="proj:${esc(g.key)}" ${groupOpen(g, i) ? 'open' : ''}>
       <summary class="task-group" aria-label="${esc(g.name)}" title="${esc(g.root)}">${PROJECT_ICONS}<span class="proj-name">${esc(g.name)}</span><span class="proj-count">${g.sessions.length}</span></summary>
-      ${g.sessions.map(s => conversationRow(s, 'task-options', `<button type="button" class="task-option" data-sid="${esc(s.session_id)}" data-row="${esc(rowKey(s))}" aria-current="${rowKey(s) === selectedKey}" title="${esc(taskTitle(s))}">
+      ${items.map(s => conversationRow(s, 'task-options', `<button type="button" class="task-option" data-sid="${esc(s.session_id)}" data-row="${esc(rowKey(s))}" aria-current="${rowKey(s) === selectedKey}" title="${esc(taskTitle(s))}">
         <span class="task-avatar">${avatar(s)}</span><span class="task-copy"><span class="task-title">${esc(taskTitle(s))}</span>
         <small>${sessionWsTag(s)}${waitingBadge(s) || sessionMeta(s)}</small></span>
-        <span class="task-tick" aria-hidden="true">${rowKey(s) === selectedKey ? '✓' : ''}</span></button>`)).join('')}</details>`).join('');
+        <span class="task-tick" aria-hidden="true">${rowKey(s) === selectedKey ? '✓' : ''}</span></button>`)).join('')}${moreBtn}</details>`;
+    }).join('');
     if (html !== compactListHtml) {
       const previous = document.activeElement as HTMLElement | null;
       const focused = previous?.closest<HTMLButtonElement>('.task-option')?.dataset.row;
@@ -2474,7 +2548,8 @@ function render(focusedTurn?: Turn, cohort = computeMultiTaskCohort(state.sessio
           .map((g, gi) => {
             const dKey = `proj:${g.key}`;
             const isOpen = groupOpen(g, gi);
-            const itemsHtml = g.sessions
+            const {items, hiddenCount, canCollapse} = visibleGroupSessions(g);
+            const itemsHtml = items
               .map((s) => {
                 const firstPrompt = taskTitle(s);
                 const dirIcons = s.direction === 'local_codex' ? `<span class="dir-icons" title="${tr("独立 Codex")}">` + MINI_OPENAI_SVG + '</span>' : `<span class="dir-icons" title="Antigravity → ${executorLabel(s.executor)}">${MINI_GEMINI_SVG}${MINI_ARROW_SVG}${miniExecutorIcon(s.executor)}</span>`;
@@ -2489,6 +2564,11 @@ function render(focusedTurn?: Turn, cohort = computeMultiTaskCohort(state.sessio
                   </button>`);
               })
               .join('');
+            const moreBtn = hiddenCount > 0
+              ? `<button type="button" class="side-more-btn" data-side-more="${esc(g.key)}">${tr("展开其余 {0} 条历史", hiddenCount)}</button>`
+              : canCollapse
+                ? `<button type="button" class="side-more-btn" data-side-more="${esc(g.key)}">${tr("收起较早历史")}</button>`
+                : '';
 
             return `
               <details class="proj-group" data-key="${esc(dKey)}" ${isOpen ? 'open' : ''}>
@@ -2498,7 +2578,7 @@ function render(focusedTurn?: Turn, cohort = computeMultiTaskCohort(state.sessio
                   ${g.hasRunning ? '<span class="status-dot running"></span>' : ''}
                   <span class="proj-count">${g.sessions.length}</span>
                 </summary>
-                <div class="proj-items">${itemsHtml}</div>
+                <div class="proj-items">${itemsHtml}${moreBtn}</div>
               </details>`;
           })
           .join('')
@@ -6175,6 +6255,17 @@ function wireControls(): void {
   });
   document.getElementById('mt-expand-btn')?.addEventListener('click', () => {
     deckExpanded = !deckExpanded;
+    render();
+  });
+  document.addEventListener('click', event => {
+    const more = (event.target as Element)?.closest<HTMLButtonElement>('[data-side-more]');
+    if (!more) return;
+    const key = more.dataset.sideMore || '';
+    if (!key) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (expandedSidebarGroups.has(key)) expandedSidebarGroups.delete(key);
+    else expandedSidebarGroups.add(key);
     render();
   });
   const deckList = document.getElementById('multi-deck-list');

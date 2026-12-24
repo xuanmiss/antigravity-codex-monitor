@@ -842,5 +842,10 @@
   "全部 ({0})": "All ({0})",
   "返回": "Back",
   "智能选择": "Smart auto",
-  "智能选择会根据任务类型自动挑选可用执行器，不会弹窗阻塞；选定固定执行器后直接启动；首单询问会挂起等待面板确认。": "Smart auto picks an available executor for each task without a blocking modal. A fixed executor launches directly; Ask first pauses for panel confirmation."
+  "智能选择会根据任务类型自动挑选可用执行器，不会弹窗阻塞；选定固定执行器后直接启动；首单询问会挂起等待面板确认。": "Smart auto picks an available executor for each task without a blocking modal. A fixed executor launches directly; Ask first pauses for panel confirmation.",
+  "查看全部 ({0})": "View all ({0})",
+  "仅看活跃": "Active only",
+  "只读评审 · {0}": "Review · {0}",
+  "展开其余 {0} 条历史": "Show {0} older",
+  "收起较早历史": "Collapse older"
 }

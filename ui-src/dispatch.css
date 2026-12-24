@@ -545,10 +545,20 @@
 }
 .mt-deck-list {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-  gap: 8px; max-height: min(36vh, 212px); overflow-y: auto;
+  gap: 8px; max-height: min(26vh, 130px); overflow-y: auto;
   overscroll-behavior: contain; scrollbar-width: thin; padding: 1px;
 }
-.is-deck-expanded .mt-deck-list { max-height: min(64vh, 460px); }
+.is-deck-expanded .mt-deck-list { max-height: min(44vh, 300px); }
+#multi-task-deck:not(.is-deck-expanded) .mt-card.is-history-done { display: none; }
+.side-more-btn {
+  display: flex; align-items: center; justify-content: center; width: 100%;
+  min-height: 28px; margin-top: 2px; padding: 4px 8px;
+  border: 1px dashed var(--border); border-radius: 8px;
+  background: transparent; color: var(--ink-2);
+  font: 500 11.5px/1.3 var(--sans); cursor: pointer;
+}
+.side-more-btn:hover { background: var(--surface-warm); color: var(--ink); border-color: var(--clay); }
+.side-more-btn:focus-visible { outline: 2px solid var(--ag-accent); outline-offset: -1px; }
 .mt-card {
   position: relative; box-sizing: border-box; height: 54px; min-width: 0; overflow: hidden;
   display: grid; grid-template-rows: 20px 16px; align-content: center; gap: 2px;
@@ -566,7 +576,11 @@
 .mt-exec, .mt-card.is-selected .mt-view-tag { color: var(--accent-text); background: var(--clay-soft); }
 .mt-exec { font-weight: 650; }
 .mt-exec svg { width: 13px; height: 13px; }
-.mt-disambig { max-width: 32%; overflow: hidden; text-overflow: ellipsis; color: var(--ink-2); font: 11px/1.4 var(--sans); }
+.mt-disambig {
+  max-width: 56px; overflow: hidden; text-overflow: ellipsis;
+  padding: 0 4px; border-radius: 4px; background: var(--surface-warm);
+  color: var(--ink-2); font: 500 10px/1.5 var(--mono, var(--sans));
+}
 .mt-title, .mt-activity { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .mt-title { font-weight: 600; }
 .mt-activity, .mt-view-tag { color: var(--ink-2); font-size: 11px; }

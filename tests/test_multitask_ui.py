@@ -461,12 +461,12 @@ async function run(){
   check(list.clientHeight<=36 && qa('.mt-card').filter(c=>c.offsetHeight).length===1,'compact list');
   expand.click();
   check(deck.classList.contains('is-deck-expanded') && expand.getAttribute('aria-expanded')==='true' &&
-    expand.textContent==='收起' && list.clientHeight>212,'expand');
+    expand.textContent==='仅看活跃' && list.clientHeight>212,'expand');
   await refresh();
   check(deck.classList.contains('is-deck-expanded'),'expanded across polls');
   expand.click();
   check(!deck.classList.contains('is-deck-expanded') && expand.getAttribute('aria-expanded')==='false' &&
-    expand.textContent==='展开全部' && list.clientHeight<=36,'collapse');
+    expand.textContent==='查看全部 (32)' && list.clientHeight<=36,'collapse');
 
   const menu=q('#conversation-menu'), stop=q('[data-menu-stop]'), del=q('[data-menu-delete]');
   const menuFor=(id,container)=>q('#'+container+' [data-more-session="'+id+'"]').click();
@@ -510,9 +510,9 @@ async function run(){
   const form=()=>q('form[data-parent]'), input=()=>form()?.querySelector('textarea');
   const type=text=>{input().value=text;input().dispatchEvent(new Event('input',{bubbles:true}));};
   card('left').click();
-  const replyDrawer=()=>form().closest('.reply-drawer');
-  check(!replyDrawer().open, 'steer form starts folded');
-  replyDrawer().querySelector('summary').click();
+  const replyToggle=()=>q('[data-toggle-turn-panel="reply"]');
+  check(form().hidden, 'steer form starts folded');
+  replyToggle().click();
   type('left draft'); input().focus(); input().setSelectionRange(2,4);
   const originalInput=input();
   const button=()=>form().querySelector('button');
@@ -526,8 +526,8 @@ async function run(){
   check(input()===originalInput && doc().activeElement===input() && input().selectionStart===2 &&
     input().selectionEnd===4 && input().value==='left draft','preserve editor, cursor and draft');
   card('right').click(); check(!input().value && !button().disabled,'terminal turn ready with an empty draft');
-  check(!replyDrawer().open,'continuation starts folded');
-  replyDrawer().querySelector('summary').click();
+  check(form().hidden,'continuation starts folded');
+  replyToggle().click();
   button().click(); check(!input().validity.valid && replies.length===0,'empty reply requires text');
   type('right draft'); card('left').click();
   check(input().value==='left draft' && doc().activeElement===input() && input().selectionStart===2 && input().selectionEnd===4,'restore parent draft and selection');
