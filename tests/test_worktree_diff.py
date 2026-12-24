@@ -306,14 +306,15 @@ rename to src/b.py
         # esbuild escapes non-ASCII strings in the bundle; assert its ASCII hooks.
         for marker in ("data-diff-load", "data-diff-jump", "data-review-fix", "data-review-clear",
                        "data-review-remove", "data-close-diff", "data-open-diff-dispatch",
-                       "get_worktree_diff", "review-bar", "diff-review-button",
+                       "get_worktree_diff", "review-bar", "diff-review-button", "diff-file-tabs",
                        'id="diff-drawer"', 'id="diff-resizer"', "submitted-review-history"):
             self.assertIn(marker, page)
         source = (PLUGIN.parent / "ui-src" / "app.ts").read_text(encoding="utf-8")
         for marker in ("审阅 Diff", "待提交批注", "已过期", "发回当前执行器修复", "清空草稿",
                        "转交评审", "已提交批注", "已基于新版本更新", "submittedReviewHistory",
-                       "diff-drawer-foot", "刷新 Diff", "跳转到文件"):
+                       "diff-drawer-foot", "diff-file-tabs", "全部 ({0})", "刷新 Diff", "跳转到文件"):
             self.assertIn(marker, source)
+        self.assertNotIn('<select class="diff-jump"', source)
         self.assertNotIn("<div class=\"worktree-diff-review\">", source)
 
         script = r'''
@@ -326,7 +327,24 @@ const contents = source.replace(/^import \{[\s\S]*?\} from '[^']+';/, '').replac
 const js = esbuild.buildSync({stdin:{contents, loader:'ts', resolveDir:process.cwd()},
   bundle:true, format:'esm', treeShaking:false, write:false}).outputFiles[0].text;
 const window = {}; window.parent = window;
-const api = vm.runInNewContext(js + '\n;({formatReviewComments, reviewCommentStale, buildTerminalResumeCommand, handoffSendBackText})', {window});
+const api = vm.runInNewContext(js + '\n;({formatReviewComments, reviewCommentStale, buildTerminalResumeCommand, handoffSendBackText, diffFileDisplayNames, diffFileLineCounts, diffFileHtml})', {window});
+const diffFileA = {path:'src/util.py', old_path:'src/util.py', status:'modified', binary:false, truncated:false,
+  hunks:[{header:'@@ -1,2 +1,2 @@', old_start:1, old_count:2, new_start:1, new_count:2,
+    lines:[{type:'add', old_line:null, new_line:1, text:'new'}, {type:'del', old_line:1, new_line:null, text:'old'},
+      {type:'del', old_line:2, new_line:null, text:'old2'}, {type:'context', old_line:3, new_line:2, text:'same'}]}]};
+const diffFileB = {path:'tests/util.py', old_path:'tests/util.py', status:'added', binary:false, truncated:false, hunks:[]};
+const diffNames = api.diffFileDisplayNames([diffFileA, diffFileB]);
+assert.equal(diffNames.get('src/util.py'), 'src/util.py');
+assert.equal(diffNames.get('tests/util.py'), 'tests/util.py');
+assert.equal(api.diffFileDisplayNames([diffFileA]).get('src/util.py'), 'util.py');
+const diffCounts = api.diffFileLineCounts(diffFileA);
+assert.equal(diffCounts.added, 1);
+assert.equal(diffCounts.deleted, 2);
+const diffCard = api.diffFileHtml('job', diffFileA, 'rev-1');
+assert.match(diffCard, /class="diff-file-stats"/);
+assert.match(diffCard, /\+1/);
+assert.match(diffCard, /-2/);
+assert.match(diffCard, /<details class="diff-file"[^>]* open>/);
 const comment = {id:'c1', dispatch_id:'job', diff_revision:'rev-1', path:'src/app.ts', side:'new',
   line:12, snippet:'const value = 1', text:'请提取常量'};
 const markdown = api.formatReviewComments([comment], 'fix');

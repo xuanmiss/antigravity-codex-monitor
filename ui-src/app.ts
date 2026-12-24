@@ -271,10 +271,12 @@ const diffDrafts = new Map<string, DiffDraft>();
 const reviewComments = new Map<string, ReviewComment[]>();
 const submittedReviewHistory = new Map<string, SubmittedReviewBatch[]>();
 const reviewSubmits = new Map<string, ReviewSubmit>();
+const diffDrawerActiveFile = new Map<string, string>();
 let reviewCommentsLoaded = false;
 let reviewEditor: ReviewEditor | null = null;
 let diffDrawerDispatch: string | null = null;
 let diffDrawerPendingFile: string | null = null;
+let diffDrawerResetScroll = false;
 let diffDrawerWidthPreference: number | null = null;
 let terminalToastTimer = 0;
 const REVIEW_STORAGE_KEY = 'antigravity-monitor.review-comments.v1';
@@ -3265,8 +3267,10 @@ function applyIncoming(next: DashboardState, preserveSelection = false): void {
     deckExpanded = false;
     deckFolded = undefined;
     if (diffDrawerDispatch) {
+      diffDrawerActiveFile.delete(diffDrawerDispatch);
       diffDrawerDispatch = null;
       diffDrawerPendingFile = null;
+      diffDrawerResetScroll = false;
       reviewEditor = null;
       syncDiffDrawer();
     }
@@ -5225,10 +5229,58 @@ function diffLineHtml(dispatch: string, file: WorktreeDiffFile, line: WorktreeDi
     </form>`;
 }
 
+function diffFileHeading(file: WorktreeDiffFile): string {
+  return file.old_path && file.old_path !== file.path ? `${file.old_path} → ${file.path}` : file.path;
+}
+
+function diffFileBasename(path: string): string {
+  const parts = path.replace(/\\/g, '/').split('/').filter(Boolean);
+  return parts.length ? parts[parts.length - 1] : path;
+}
+
+function diffFileDisplayNames(files: WorktreeDiffFile[]): Map<string, string> {
+  const counts = new Map<string, number>();
+  for (const file of files) {
+    const base = diffFileBasename(file.path);
+    counts.set(base, (counts.get(base) || 0) + 1);
+  }
+  const names = new Map<string, string>();
+  for (const file of files) {
+    const base = diffFileBasename(file.path);
+    names.set(file.path, (counts.get(base) || 0) > 1 ? file.path : base);
+  }
+  return names;
+}
+
+function diffFileLineCounts(file: WorktreeDiffFile): {added: number; deleted: number} {
+  let added = 0;
+  let deleted = 0;
+  for (const hunk of file.hunks || []) {
+    for (const line of hunk.lines || []) {
+      if (line.type === 'add') added++;
+      else if (line.type === 'del') deleted++;
+    }
+  }
+  return {added, deleted};
+}
+
+function activeDiffFile(dispatch: string, data?: WorktreeDiffData): string {
+  const raw = diffDrawerActiveFile.get(dispatch) || '';
+  if (!raw || !data) return raw;
+  const file = resolveDiffFile(data, raw);
+  if (!file) {
+    diffDrawerActiveFile.set(dispatch, '');
+    return '';
+  }
+  if (file.path !== raw) diffDrawerActiveFile.set(dispatch, file.path);
+  return file.path;
+}
+
 function diffFileHtml(dispatch: string, file: WorktreeDiffFile, revision: string): string {
   const labels: Record<string, string> = {added: tr('新增'), deleted: tr('已删除'), renamed: tr('重命名'), copied: tr('已复制'), modified: tr('已修改')};
   const label = labels[file.status] || file.status || tr('已修改');
-  const heading = file.old_path && file.old_path !== file.path ? `${file.old_path} → ${file.path}` : file.path;
+  const heading = diffFileHeading(file);
+  const counts = diffFileLineCounts(file);
   let body = '';
   if (file.binary) body = `<div class="diff-note">${tr('二进制文件，未生成文本 Diff。')}</div>`;
   else if (!file.hunks.length) body = `<div class="diff-note">${tr('无文本改动。')}</div>`;
@@ -5237,8 +5289,12 @@ function diffFileHtml(dispatch: string, file: WorktreeDiffFile, revision: string
       ${hunk.lines.map(line => diffLineHtml(dispatch, file, line, revision)).join('')}
     </div>`).join('');
   return `<details class="diff-file" id="${esc(diffFileAnchor(dispatch, file.path))}" data-diff-file="${esc(file.path)}" open>
-    <summary><span class="diff-status s-${esc(file.status || 'modified')}">${esc(label)}</span>
-      <code>${esc(heading)}</code>${file.truncated ? `<span class="diff-warn">${tr('已截断')}</span>` : ''}</summary>
+    <summary>
+      <span class="diff-status s-${esc(file.status || 'modified')}">${esc(label)}</span>
+      <code>${esc(heading)}</code>
+      ${file.truncated ? `<span class="diff-warn">${tr('已截断')}</span>` : ''}
+      <span class="diff-file-stats">${counts.added ? `<span class="diff-stat-add">+${counts.added}</span>` : ''}${counts.deleted ? `<span class="diff-stat-del">-${counts.deleted}</span>` : ''}</span>
+    </summary>
     ${body}
   </details>`;
 }
@@ -5305,17 +5361,19 @@ function drawerReviewBarHtml(dispatch: string, revision: string): string {
   const feedback = fix.error || fix.done;
   const handoffFeedback = handoff.error || handoff.done;
   return `<footer class="diff-drawer-foot review-bar" data-review-bar="${esc(dispatch)}">
-    <div class="review-bar-head">
-      <strong>${tr('待提交批注：{0} 条', comments.length)}</strong>
-      ${stale ? `<span class="review-stale-count">${tr('{0} 条已过期', stale)}</span>` : ''}
+    <div class="review-bar-top">
+      <div class="review-bar-head">
+        <strong>${tr('待提交批注：{0} 条', comments.length)}</strong>
+        ${stale ? `<span class="review-stale-count">${tr('{0} 条已过期', stale)}</span>` : ''}
+      </div>
+      <div class="review-actions">
+        <button type="button" data-review-clear="${esc(dispatch)}"${!comments.length || fix.sending ? ' disabled' : ''}>${tr('清空草稿')}</button>
+        <button type="button" class="review-primary" data-review-fix="${esc(dispatch)}"${!comments.length || fix.sending ? ' disabled' : ''}>${fix.sending ? tr('正在发回…') : tr('发回当前执行器修复')}</button>
+      </div>
     </div>
     ${feedback
       ? `<small class="review-feedback${fix.error ? ' is-error' : ''}" role="${fix.error ? 'alert' : 'status'}">${esc(feedback)}</small>`
       : `<small class="review-feedback">${tr('批注先保存在本机草稿；提交后才会发送给执行器。')}</small>`}
-    <div class="review-actions">
-      <button type="button" data-review-clear="${esc(dispatch)}"${!comments.length || fix.sending ? ' disabled' : ''}>${tr('清空草稿')}</button>
-      <button type="button" class="review-primary" data-review-fix="${esc(dispatch)}"${!comments.length || fix.sending ? ' disabled' : ''}>${fix.sending ? tr('正在发回…') : tr('发回当前执行器修复')}</button>
-    </div>
     ${comments.length && handoffTargets.length ? `<details class="review-handoff-options">
       <summary>${tr('转交评审：')}</summary>
       <div class="review-actions review-handoff-targets">
@@ -5332,19 +5390,33 @@ function diffDrawerHtml(dispatch: string): string {
   const turn = findTurnByDispatch(dispatch);
   const draft = diffDrafts.get(dispatch);
   const data = draft?.data;
+  const files = data?.files || [];
   const revision = data?.diff_revision || '';
   const count = data?.files.length;
+  const activeFile = activeDiffFile(dispatch, data);
   const subBits = [
     turn?.executor ? executorLabel(turn.executor) : '',
     count != null ? tr('{0} 个文件', count) : '',
     draft?.loading && !data ? tr('正在加载 Diff…') : '',
   ].filter(Boolean);
-  const jump = data?.files.length ? `<select class="diff-jump" data-diff-jump aria-label="${tr('跳转到文件')}">
-      ${data.files.map(file => {
-        const heading = file.old_path && file.old_path !== file.path ? `${file.old_path} → ${file.path}` : file.path;
-        return `<option value="${esc(file.path)}">${esc(heading)}</option>`;
+  const tabs = files.length > 1 ? (() => {
+    const names = diffFileDisplayNames(files);
+    return `<div class="diff-file-tabs" role="tablist" aria-label="${esc(tr('跳转到文件'))}">
+      <button type="button" role="tab" class="diff-file-tab diff-file-tab-all" data-diff-jump="" aria-selected="${!activeFile}">${esc(tr('全部 ({0})', files.length))}</button>
+      ${files.map(file => {
+        const heading = diffFileHeading(file);
+        const displayName = names.get(file.path) || file.path;
+        const counts = diffFileLineCounts(file);
+        const status = file.status || 'modified';
+        return `<button type="button" role="tab" class="diff-file-tab" data-diff-jump="${esc(file.path)}" aria-selected="${activeFile === file.path}" title="${esc(heading)}">
+          <span class="diff-tab-dot s-${esc(status)}" aria-hidden="true"></span>
+          <span class="diff-tab-name">${esc(displayName)}</span>
+          ${counts.added ? `<span class="diff-tab-stat add">+${counts.added}</span>` : ''}
+          ${counts.deleted ? `<span class="diff-tab-stat del">-${counts.deleted}</span>` : ''}
+        </button>`;
       }).join('')}
-    </select>` : '';
+    </div>`;
+  })() : '';
   const revisionPill = revision
     ? `<code class="diff-revision" title="${esc(revision)}">${esc(revision.slice(0, 12))}</code>` : '';
   let body = '';
@@ -5352,10 +5424,11 @@ function diffDrawerHtml(dispatch: string): string {
   if (draft?.error) body += `<p role="alert" class="diff-error">${esc(draft.error)}</p>`;
   body += draftCommentsHtml(dispatch, revision);
   if (data) {
+    const shownFiles = activeFile ? files.filter(file => file.path === activeFile) : files;
     const truncated = data.truncated
       ? `<span class="diff-warn">${tr('Diff 超出 {0} KiB，已截断', Math.round((data.max_bytes || 0) / 1024))}</span>` : '';
-    body += `${truncated}<div class="diff-files">${data.files.length
-      ? data.files.map(file => diffFileHtml(dispatch, file, data.diff_revision)).join('')
+    body += `${truncated}<div class="diff-files">${shownFiles.length
+      ? shownFiles.map(file => diffFileHtml(dispatch, file, data.diff_revision)).join('')
       : `<div class="diff-note">${tr('工作区与基线一致。')}</div>`}</div>`;
   } else if (!draft?.loading && !draft?.error) {
     body += `<div class="diff-note">${tr('点击「刷新 Diff」加载变更。')}</div>`;
@@ -5366,17 +5439,17 @@ function diffDrawerHtml(dispatch: string): string {
           <strong>${tr('代码 Diff')}</strong>
           <span class="diff-drawer-sub">${esc(subBits.join(' · '))}</span>
         </div>
-        <button type="button" class="diff-close-btn" data-close-diff aria-label="${tr('关闭 Diff')}">
-          <span class="diff-close-icon" aria-hidden="true">×</span>
-          <span class="diff-close-wide">${tr('关闭')}</span>
-          <span class="diff-close-narrow">${tr('返回')}</span>
-        </button>
+        <div class="diff-drawer-controls">
+          ${revisionPill}
+          <button type="button" class="diff-refresh-btn" data-diff-load="${esc(dispatch)}"${draft?.loading ? ' disabled' : ''}>${tr('刷新 Diff')}</button>
+          <button type="button" class="diff-close-btn" data-close-diff aria-label="${tr('关闭 Diff')}">
+            <span class="diff-close-icon" aria-hidden="true">×</span>
+            <span class="diff-close-wide">${tr('关闭')}</span>
+            <span class="diff-close-narrow">${tr('返回')}</span>
+          </button>
+        </div>
       </div>
-      <div class="diff-drawer-controls">
-        ${jump}
-        ${revisionPill}
-        <button type="button" class="diff-refresh-btn" data-diff-load="${esc(dispatch)}"${draft?.loading ? ' disabled' : ''}>${tr('刷新 Diff')}</button>
-      </div>
+      ${tabs}
     </header>
     <div class="diff-drawer-body" tabindex="-1">${body}</div>
     ${drawerReviewBarHtml(dispatch, revision)}`;
@@ -5394,19 +5467,31 @@ function resolveDiffFile(data: WorktreeDiffData, path: string): WorktreeDiffFile
 function jumpToDiffFile(path: string): void {
   const dispatch = diffDrawerDispatch;
   const drawer = document.getElementById('diff-drawer');
-  const body = drawer?.querySelector<HTMLElement>('.diff-drawer-body');
-  if (!dispatch || !drawer || !body) return;
-  const data = diffDrafts.get(dispatch)?.data;
-  const file = data ? resolveDiffFile(data, path) : undefined;
-  const targetPath = file?.path || path;
-  const target = document.getElementById(diffFileAnchor(dispatch, targetPath));
-  if (target) {
-    const top = target.getBoundingClientRect().top - body.getBoundingClientRect().top + body.scrollTop;
-    body.scrollTo?.({top: Math.max(0, top), behavior: 'smooth'});
+  if (!dispatch || !drawer) return;
+  const wanted = path || '';
+  if (wanted) {
+    const data = diffDrafts.get(dispatch)?.data;
+    if (!data) {
+      diffDrawerActiveFile.set(dispatch, wanted);
+      diffDrawerPendingFile = wanted;
+      return;
+    }
+    const file = resolveDiffFile(data, wanted);
+    diffDrawerActiveFile.set(dispatch, file?.path || wanted);
+  } else {
+    diffDrawerActiveFile.set(dispatch, '');
   }
-  const select = drawer.querySelector<HTMLSelectElement>('[data-diff-jump]');
-  if (select && targetPath) select.value = targetPath;
   diffDrawerPendingFile = null;
+  diffDrawerResetScroll = true;
+  render();
+  if (diffDrawerResetScroll) {
+    diffDrawerResetScroll = false;
+    const body = drawer.querySelector<HTMLElement>('.diff-drawer-body');
+    if (body) {
+      body.scrollTop = 0;
+      body.scrollTo?.({top: 0});
+    }
+  }
 }
 
 function flushPendingDiffJump(): void {
@@ -5416,9 +5501,20 @@ function flushPendingDiffJump(): void {
   if (!data) return;
   const path = diffDrawerPendingFile;
   diffDrawerPendingFile = null;
-  requestAnimationFrame(() => {
-    if (diffDrawerDispatch === dispatch) jumpToDiffFile(path);
-  });
+  const file = resolveDiffFile(data, path);
+  diffDrawerActiveFile.set(dispatch, file?.path || '');
+  const drawer = document.getElementById('diff-drawer');
+  if (!drawer) return;
+  const markup = diffDrawerHtml(dispatch);
+  if (drawer.dataset.markup !== markup) {
+    drawer.innerHTML = markup;
+    drawer.dataset.markup = markup;
+  }
+  const body = drawer.querySelector<HTMLElement>('.diff-drawer-body');
+  if (body) {
+    body.scrollTop = 0;
+    body.scrollTo?.({top: 0});
+  }
 }
 
 function shellElement(): HTMLElement | null {
@@ -5499,8 +5595,10 @@ function syncDiffDrawer(selected?: Session): void {
     const session = selected ?? (state.sessions || []).find(row => rowKey(row) === selectedKey);
     const owned = !!session && session.turns.some(turn => turn.dispatch_id === diffDrawerDispatch);
     if (!owned) {
+      diffDrawerActiveFile.delete(diffDrawerDispatch);
       diffDrawerDispatch = null;
       diffDrawerPendingFile = null;
+      diffDrawerResetScroll = false;
       reviewEditor = null;
     }
   }
@@ -5517,32 +5615,41 @@ function syncDiffDrawer(selected?: Session): void {
   }
   const dispatch = diffDrawerDispatch!;
   const markup = diffDrawerHtml(dispatch);
+  const resetScroll = diffDrawerResetScroll;
+  diffDrawerResetScroll = false;
   if (drawer.dataset.markup !== markup) {
     const active = document.activeElement as HTMLElement | null;
     const inside = !!active && drawer.contains(active);
     const editor = inside && (active.tagName === 'TEXTAREA' || active.tagName === 'INPUT')
       ? {
-          key: active.dataset.editor || (active.matches('[data-diff-jump]') ? 'jump' : ''),
+          key: active.dataset.editor || '',
           start: (active as HTMLInputElement).selectionStart ?? 0,
           end: (active as HTMLInputElement).selectionEnd ?? 0,
           dir: (active as HTMLInputElement).selectionDirection ?? 'none',
         }
       : null;
+    const focusedTab = inside && active.matches('button[data-diff-jump]')
+      ? (active.getAttribute('data-diff-jump') || '') : null;
     const body = drawer.querySelector<HTMLElement>('.diff-drawer-body');
-    const top = body?.scrollTop ?? 0;
+    const top = resetScroll ? 0 : body?.scrollTop ?? 0;
     drawer.innerHTML = markup;
     drawer.dataset.markup = markup;
     const nextBody = drawer.querySelector<HTMLElement>('.diff-drawer-body');
     if (nextBody) nextBody.scrollTop = top;
     if (editor) {
-      const target = editor.key === 'jump'
-        ? drawer.querySelector<HTMLSelectElement>('[data-diff-jump]')
-        : drawer.querySelector<HTMLTextAreaElement | HTMLInputElement>(`[data-editor="${CSS.escape(editor.key)}"]`);
+      const target = drawer.querySelector<HTMLTextAreaElement | HTMLInputElement>(`[data-editor="${CSS.escape(editor.key)}"]`);
       if (target) {
         target.focus({preventScroll: true});
         if ('setSelectionRange' in target) target.setSelectionRange(editor.start, editor.end, editor.dir as any);
       }
+    } else if (focusedTab != null) {
+      const tab = [...drawer.querySelectorAll<HTMLButtonElement>('button[data-diff-jump]')]
+        .find(btn => (btn.getAttribute('data-diff-jump') || '') === focusedTab);
+      tab?.focus({preventScroll: true});
     }
+  } else if (resetScroll) {
+    const body = drawer.querySelector<HTMLElement>('.diff-drawer-body');
+    if (body) body.scrollTop = 0;
   }
   applyDiffDrawerWidth();
   flushPendingDiffJump();
@@ -5550,7 +5657,11 @@ function syncDiffDrawer(selected?: Session): void {
 
 function openDiffDrawer(dispatch: string, file = ''): void {
   if (!dispatch) return;
+  const switching = diffDrawerDispatch !== dispatch;
+  if (switching && diffDrawerDispatch) diffDrawerActiveFile.delete(diffDrawerDispatch);
+  if (switching && !file) diffDrawerActiveFile.delete(dispatch);
   diffDrawerDispatch = dispatch;
+  if (file) diffDrawerActiveFile.set(dispatch, file);
   diffDrawerPendingFile = file || null;
   const draft = diffDrafts.get(dispatch);
   syncDiffDrawer();
@@ -5560,8 +5671,10 @@ function openDiffDrawer(dispatch: string, file = ''): void {
 
 function closeDiffDrawer(): void {
   if (!diffDrawerDispatch) return;
+  diffDrawerActiveFile.delete(diffDrawerDispatch);
   diffDrawerDispatch = null;
   diffDrawerPendingFile = null;
+  diffDrawerResetScroll = false;
   reviewEditor = null;
   syncDiffDrawer();
 }
@@ -5929,9 +6042,9 @@ function wireControls(): void {
       saveReviewComment(form);
     }
   });
-  diffDrawerEl?.addEventListener?.('change', event => {
-    const select = (event.target as Element).closest<HTMLSelectElement>('[data-diff-jump]');
-    if (select) jumpToDiffFile(select.value);
+  diffDrawerEl?.addEventListener?.('click', event => {
+    const tab = (event.target as Element).closest<HTMLButtonElement>('[data-diff-jump]');
+    if (tab) jumpToDiffFile(tab.dataset.diffJump || '');
   });
   document.addEventListener?.('keydown', event => {
     if (event.key !== 'Escape' || event.defaultPrevented || !diffDrawerDispatch) return;

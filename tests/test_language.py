@@ -47,7 +47,7 @@ class LanguageTests(unittest.TestCase):
                 if re.search(r"[一-鿿]", key):
                     self.assertIn(key, english, f"{name} missing translation: {key}")
         for key in (
-            "代码 Diff", "代码变更 Diff", "调整 Diff 面板宽度", "关闭 Diff", "刷新 Diff", "跳转到文件",
+            "代码 Diff", "代码变更 Diff", "调整 Diff 面板宽度", "关闭 Diff", "刷新 Diff", "跳转到文件", "全部 ({0})",
             "审阅 Diff", "审阅 Diff（{0}）", "在代码 Diff 中查看 {0}",
             "回复并继续", "工作副本", "转交评审", "终端接管", "已复制终端接管命令",
             "将评审意见发回 {0} 修复", "发送修复", "请根据以下只读评审意见逐项检查并修复：",
