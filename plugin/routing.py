@@ -171,7 +171,20 @@ def _has_column(db, table, column):
     }
 
 
+def _ensure_worktree_tables(db):
+    # Confirmed worktree merge/discard coordination. These are additive side
+    # tables and deliberately do not consume a schema version, so they are
+    # created even for an already-current ledger.
+    db.execute("""CREATE TABLE IF NOT EXISTS worktree_reservations (
+        resource_key TEXT PRIMARY KEY, op TEXT NOT NULL, conversation TEXT NOT NULL,
+        token TEXT NOT NULL, created_ms INTEGER NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS worktree_dispositions (
+        resource_key TEXT PRIMARY KEY, status TEXT NOT NULL, conversation TEXT NOT NULL,
+        updated_ms INTEGER NOT NULL, detail TEXT NOT NULL DEFAULT '{}')""")
+
+
 def _ensure_schema(db):
+    _ensure_worktree_tables(db)
     if db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION:
         _session_indexes(db)
         return
@@ -590,6 +603,10 @@ def claim_job_resources(db, job, plan=None, *, handing_off="", parallel_write=Fa
             conflicts.append(dict(row))
     if conflicts:
         raise ResourceConflictError(conflicts)
+    # A confirmed merge/discard reserves its worktree before touching Git. Never
+    # plan a dispatch into a reserved or already discarded checkout.
+    import worktree_ops
+    worktree_ops.ensure_worktree_available(db, job, plan)
     if plan.repo:
         if plan.target and not reclaimed:
             live = any(row["access_mode"] == "exclusive" and

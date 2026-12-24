@@ -843,7 +843,7 @@ class MonitorTests(unittest.TestCase):
                     self.assertEqual(server.mcp.tools[name][2]["ui"]["visibility"], ["model", "app"])
                 for name in ("list_codex_sessions", "list_dsh_sessions", "read_dsh_session"):
                     self.assertIn(name, server.mcp.tools)
-                for name in ("export_monitor_logs","configure_dsh_project","copy_dsh_project_memory","control_dsh_goal","save_new_chat_models", "save_global_defaults", "save_workspace_mode", "save_dsh_model_settings", "save_codex_model_settings", "set_codex_model_policy", "set_default_codex_model", "set_next_codex_effort", "cancel_pending_dispatch", "get_monitor_text", "compact_codex_context","compact_dsh_context","approve_dsh_action"):
+                for name in ("export_monitor_logs","configure_dsh_project","copy_dsh_project_memory","control_dsh_goal","save_new_chat_models", "save_global_defaults", "save_workspace_mode", "save_dsh_model_settings", "save_codex_model_settings", "set_codex_model_policy", "set_default_codex_model", "set_next_codex_effort", "cancel_pending_dispatch", "get_monitor_text", "compact_codex_context","compact_dsh_context","approve_dsh_action","merge_monitor_worktree","discard_monitor_worktree","get_worktree_diff"):
                     self.assertEqual(server.mcp.tools[name][2], {"ui": {"visibility": ["app"]}})
                 for name in ("continue_monitor_dispatch", "steer_monitor_dispatch", "cancel_monitor_dispatch", "list_dsh_models", "list_codex_models", "handoff_monitor_dispatch"):
                     self.assertEqual(server.mcp.tools[name][2], {"ui": {"visibility": ["model", "app"]}})
@@ -854,7 +854,7 @@ class MonitorTests(unittest.TestCase):
     def test_mcp_tool_input_schema_metadata(self):
         server = load('monitor_server_schema', ROOT/'plugin/server.py')
         tools = asyncio.run(server.mcp.list_tools())
-        self.assertEqual(len(tools), 45)
+        self.assertEqual(len(tools), 48)
         control = next(t for t in tools if t.name=="control_dsh_watch")
         self.assertEqual(control.model_dump(by_alias=True)["_meta"]["ui"]["visibility"],["app"])
         by_name = {t.name: t.model_dump(by_alias=True)["inputSchema"]["properties"] for t in tools}
