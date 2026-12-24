@@ -2785,14 +2785,14 @@ def merge_sessions(sessions, limit, requested, repo_identity, format_time, conve
                 columns += ",attempt_id,ended_ms"
             if version >= 9:
                 columns += ",native_session_id,native_turn_id"
-            if version >= 16:
+            if version >= 16 and _has_column(db, "jobs", "context_action"):
                 columns += ",context_action"
-            if version >= 18:
+            if version >= 18 and _has_column(db, "jobs", "workspace_source") and _has_column(db, "jobs", "workspace_checkout"):
                 columns += ",workspace_source,workspace_checkout"
             columns += "," + lineage_columns(version)
         # Opening history is read-only. Before the first post-upgrade write,
         # registered turns are already actionable but have no compaction state.
-        if 9 <= version < 16:
+        if version >= 9 and not (version >= 16 and _has_column(db, "jobs", "context_action")):
             columns += ",NULL AS context_action"
         columns += "," + followup_mode_column(db)
         rows = {r["id"]: r for r in db.execute(f"""SELECT {columns} FROM jobs WHERE {where}

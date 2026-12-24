@@ -1712,7 +1712,7 @@ def conversation_fingerprint(conversation, session_id="", dispatch_id=""):
         version = db.execute("PRAGMA user_version").fetchone()[0] if db is not None else 0
         if db is not None and version < 9:
             return compute_fingerprint(session_id, dispatch_id)
-        compact = "json_extract(context_action,'$.state')" if version >= 16 else "NULL"
+        compact = "json_extract(context_action,'$.state')" if routing._has_column(db, "jobs", "context_action") else "NULL"
         rows = db.execute(f"""SELECT id,executor,status,updated,attempt_id,cancel_requested,interaction_revision,
             native_rollout_path,coalesce(native_session_id,json_extract(trace,'$.session_id'),resume),native_turn_id,
             {routing.followup_mode_column(db)},{compact} FROM jobs WHERE conversation=? ORDER BY id""", (conversation,)).fetchall() if db else []
