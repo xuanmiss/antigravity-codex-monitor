@@ -236,16 +236,22 @@ type ReplyDraft = { text: string; dispatchId: string; error: string; sending: bo
 const replyDrafts = new Map<string, ReplyDraft>();
 type HandoffDraft = { text: string; error: string; sending: boolean };
 const handoffDrafts = new Map<string, HandoffDraft>();
+type HandoffSendBackDraft = { text: string; open: boolean; sending: boolean; error: string; done: string; childId: string };
+const handoffSendBackDrafts = new Map<string, HandoffSendBackDraft>();
+const openTurnPanels = new Set<string>();
 type WorktreeOp = 'merge' | 'discard';
 type WorktreePreview = {
   ready?: boolean; can_discard?: boolean; reason?: string; warnings?: string[];
   worktree_path?: string; source_repo?: string; source_branch?: string;
   source_head?: string; worktree_head?: string; ahead_commits?: number; diffstat?: string;
   uncommitted_files?: string[]; unmerged_commits?: string[]; referenced_by?: string[];
+  has_uncommitted?: boolean; can_commit_and_merge?: boolean;
+  committed_uncommitted?: boolean; commit_head?: string;
   confirm_token?: string; expires_at_ms?: number; merged?: boolean; discarded?: boolean;
   fast_forward?: boolean;
 };
-type WorktreeDraft = { preview?: WorktreePreview; error: string; sending: boolean; done: string };
+type WorktreeDraft = { preview?: WorktreePreview; commitPreview?: WorktreePreview; commitMessage: string;
+  error: string; sending: boolean; done: string };
 const worktreeDrafts = new Map<string, WorktreeDraft>();
 type WorktreeDiffLine = {type: 'context' | 'add' | 'del'; old_line: number | null; new_line: number | null; text: string};
 type WorktreeDiffHunk = {header: string; old_start: number; old_count: number; new_start: number; new_count: number;
@@ -257,14 +263,20 @@ type WorktreeDiffData = {dispatch_id: string; conversation_id: string; workdir: 
   has_changes: boolean; files: WorktreeDiffFile[]};
 type ReviewComment = {id: string; dispatch_id: string; diff_revision: string; path: string; side: 'old' | 'new';
   line: number; snippet: string; text: string};
+type SubmittedReviewBatch = {diff_revision: string; submitted_ms: number; comments: ReviewComment[]};
 type ReviewEditor = {dispatch: string; path: string; side: 'old' | 'new'; line: number; snippet: string; text: string};
 type DiffDraft = {data?: WorktreeDiffData; loading: boolean; error: string};
 type ReviewSubmit = {childId: string; sending: boolean; error: string; done: string};
 const diffDrafts = new Map<string, DiffDraft>();
 const reviewComments = new Map<string, ReviewComment[]>();
+const submittedReviewHistory = new Map<string, SubmittedReviewBatch[]>();
 const reviewSubmits = new Map<string, ReviewSubmit>();
 let reviewCommentsLoaded = false;
 let reviewEditor: ReviewEditor | null = null;
+let diffDrawerDispatch: string | null = null;
+let diffDrawerPendingFile: string | null = null;
+let diffDrawerWidthPreference: number | null = null;
+let terminalToastTimer = 0;
 const REVIEW_STORAGE_KEY = 'antigravity-monitor.review-comments.v1';
 type Answer = {selected: string[]; text: string};
 type QuestionDraft = {address: QuestionAddress; question?: PendingQuestion; answers: Answer[]; replyId: string;
@@ -394,6 +406,10 @@ function executorIcon(executor?: Executor): string {
 
 function miniExecutorIcon(executor?: Executor): string {
   return executor === 'dsh' ? MINI_DSH_SVG : executor === 'claude' ? MINI_CLAUDE_SVG : MINI_OPENAI_SVG;
+}
+
+function actionIcon(path: string): string {
+  return `<svg class="turn-action-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${path}</svg>`;
 }
 
 let lastSessionTurnKey = '';
@@ -1947,6 +1963,100 @@ function reviewSubmitDraft(dispatch: string, mode: 'fix' | 'handoff'): ReviewSub
   return draft;
 }
 
+function findTurnByDispatch(dispatch: string): Turn | undefined {
+  if (!dispatch) return undefined;
+  for (const session of state.sessions || []) {
+    const turn = session.turns.find(t => t.dispatch_id === dispatch);
+    if (turn) return turn;
+  }
+  return undefined;
+}
+
+function sessionForTurn(turn?: Turn): Session | undefined {
+  if (!turn) return undefined;
+  return (state.sessions || []).find(session => session.turns.includes(turn))
+    || (state.sessions || []).find(session => rowKey(session) === selectedKey);
+}
+
+function shellQuote(value: string): string {
+  return `'${String(value).replace(/'/g, `'\\''`)}'`;
+}
+
+function buildTerminalResumeCommand(turn: Turn, sess?: Session): string {
+  const workdir = turn.cwd || sess?.cwd || '';
+  const base = `cd ${shellQuote(workdir)}`;
+  const sessionId = turn.native_session_id || '';
+  if (!sessionId) return base;
+  if (turn.executor === 'claude') return `${base} && claude --resume ${shellQuote(sessionId)}`;
+  if (turn.executor === 'codex') return `${base} && codex resume ${shellQuote(sessionId)}`;
+  return base;
+}
+
+async function copyText(value: string): Promise<boolean> {
+  try {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(value);
+      return true;
+    }
+  } catch { /* fall back to execCommand */ }
+  const el = document.createElement('textarea');
+  el.value = value;
+  el.style.cssText = 'position:fixed;opacity:0;left:0;top:0';
+  document.body.append(el);
+  try {
+    el.select();
+    return document.execCommand('copy');
+  } catch {
+    return false;
+  } finally {
+    el.remove();
+  }
+}
+
+function showTerminalToast(message: string, command: string): void {
+  const toast = document.getElementById('terminal-toast');
+  if (!toast) return;
+  toast.textContent = message;
+  toast.title = command;
+  toast.hidden = false;
+  window.clearTimeout(terminalToastTimer);
+  terminalToastTimer = window.setTimeout(() => { toast.hidden = true; }, 2200);
+}
+
+async function copyTerminalResume(dispatch: string): Promise<void> {
+  const turn = findTurnByDispatch(dispatch);
+  if (!turn) return;
+  const command = buildTerminalResumeCommand(turn, sessionForTurn(turn));
+  const copied = await copyText(command);
+  showTerminalToast(copied ? tr('已复制终端接管命令') : tr('复制失败，请手动复制终端接管命令'), command);
+}
+
+function handoffSourceLabel(turn?: Turn): string {
+  return turn?.handoff_source_executor ? executorLabel(turn.handoff_source_executor) : tr('原执行器');
+}
+
+function handoffSendBackText(turn: Turn): string {
+  const intro = tr('请根据以下只读评审意见逐项检查并修复：');
+  const findings = (turn.final_message || '').trim();
+  const max = 4000;
+  const room = Math.max(0, max - intro.length - 2);
+  const body = findings.length > room
+    ? findings.slice(0, Math.max(0, room - 1)).replace(/[\uD800-\uDBFF]$/, '') + '…'
+    : findings.slice(0, room);
+  const text = body ? `${intro}\n\n${body}` : intro;
+  return text.length > max ? text.slice(0, max) : text;
+}
+
+function handoffSendBackDraft(turn: Turn): HandoffSendBackDraft {
+  const key = turn.dispatch_id || turn.turn_id;
+  let draft = handoffSendBackDrafts.get(key);
+  if (!draft) {
+    draft = {text: '', open: false, sending: false, error: '', done: '', childId: ''};
+    handoffSendBackDrafts.set(key, draft);
+  }
+  return draft;
+}
+
 function questionDraft(address: QuestionAddress): QuestionDraft {
   const key = questionKey(address);
   let draft = questionDrafts.get(key);
@@ -2432,6 +2542,7 @@ function render(focusedTurn?: Turn, cohort = computeMultiTaskCohort(state.sessio
       lastRenderedSid = null;
       feedEl.textContent = tr("正在加载执行记录…");
       if (metaEl) metaEl.textContent = taskTitle(sess);
+      if (typeof syncDiffDrawer === 'function') syncDiffDrawer(sess);
     }
     return;
   }
@@ -2481,6 +2592,7 @@ function render(focusedTurn?: Turn, cohort = computeMultiTaskCohort(state.sessio
     syncRouteUi();
     if (metaEl) metaEl.innerHTML = '';
     feedEl.innerHTML = renderEmptyHomeHtml();
+    if (typeof syncDiffDrawer === 'function') syncDiffDrawer();
     return;
   }
 
@@ -2747,13 +2859,24 @@ function render(focusedTurn?: Turn, cohort = computeMultiTaskCohort(state.sessio
         })
         .join('');
 
+      const parent = received.dispatch_id;
+      const handoffDispatch = received.dispatch_id;
+      const handoffFinished = ['completed', 'aborted', 'failed'].includes(received.status);
+      const worktreeEligible = handoffFinished && !!received.dispatch_id && !!received.conversation_id
+        && received.workspace_kind === 'worktree';
+      const diffEligible = worktreeEligible;
+
       const fileChipsHtml =
         dedupFiles.length > 0
           ? `<div class="touched-row">
               ${dedupFiles
                 .map((f) => {
                   const type = fileKinds.get(f.kind) || updatedFile;
-                  return `<span class="touched-chip" ${f.move_path ? 'data-move' : ''}><span class="chip-mark ${type.css}">${tr(type.mark)}</span><span>${esc(filePathLabel(f, sess.cwd))}</span></span>`;
+                  const label = filePathLabel(f, sess.cwd);
+                  const inner = `<span class="chip-mark ${type.css}">${tr(type.mark)}</span><span>${esc(label)}</span>`;
+                  return diffEligible && received.dispatch_id
+                    ? `<button type="button" class="touched-chip touched-chip-button"${f.move_path ? ' data-move' : ''} data-open-diff-dispatch="${esc(received.dispatch_id)}" data-open-diff-file="${esc(f.path)}" title="${esc(tr('在代码 Diff 中查看 {0}', label))}">${inner}</button>`
+                    : `<span class="touched-chip"${f.move_path ? ' data-move' : ''}>${inner}</span>`;
                 })
                 .join('')}
             </div>`
@@ -2763,42 +2886,64 @@ function render(focusedTurn?: Turn, cohort = computeMultiTaskCohort(state.sessio
         | { kind: 'commentary'; text: string }
         | undefined;
 
-      const handoffDispatch = received.dispatch_id;
-      const handoffFinished = ['completed', 'aborted', 'failed'].includes(received.status);
       const handoffTargets = handoffFinished && handoffDispatch && received.conversation_id
         ? (['codex', 'dsh', 'claude'] as const).filter(key => key !== executor
           && (state.executors ? state.executors[key]?.available === true : true))
         : [];
       const handoffDraft = handoffDispatch ? handoffDrafts.get(handoffDispatch) : undefined;
-      const handoffHtml = handoffTargets.length && handoffDispatch ? `
-        <details class="handoff-action" data-key="${esc(tKey)}:handoff" ${expandedKeys.has(tKey + ':handoff') ? 'open' : ''}>
-          <summary>${tr("转交评审")}</summary>
+      const handoffOpen = openTurnPanels.has(tKey + ':handoff');
+      const handoffHtml = handoffOpen && handoffTargets.length && handoffDispatch ? `
+        <div class="turn-panel handoff-action">
           <form data-handoff="${esc(handoffDispatch)}">
+            <div class="turn-panel-title">${tr("转交评审")}</div>
             <textarea rows="2" data-editor="handoff:${esc(handoffDispatch)}" maxlength="100000" aria-label="${tr("转交评审说明")}" placeholder="${tr("可选：说明希望对方重点评审什么…")}">${esc(handoffDraft?.text || '')}</textarea>
             <div class="handoff-targets">${handoffTargets.map(key =>
               `<button type="button" data-handoff-target="${key}" data-handoff-dispatch="${esc(handoffDispatch)}"${handoffDraft?.sending ? ' disabled' : ''}>${tr("交给 {0}", executorLabel(key))}</button>`).join('')}</div>
             <small></small>
             <p role="alert" hidden></p>
           </form>
-        </details>` : '';
-      const worktreeEligible = handoffFinished && !!received.dispatch_id && !!received.conversation_id
-        && received.workspace_kind === 'worktree';
+        </div>` : '';
       const worktreePanel = (op: WorktreeOp): string => {
         const dispatch = received.dispatch_id || '';
         const draft = dispatch ? worktreeDrafts.get(`${dispatch}:${op}`) : undefined;
         const preview = draft?.preview;
+        const commitPreview = op === 'merge' ? draft?.commitPreview : undefined;
         const warnings = (preview?.warnings || []).map(esc).join('<br />');
         let body = '';
-        if (draft?.sending) body = `<small>${preview ? tr('正在执行…') : tr('正在检查…')}</small>`;
+        if (draft?.sending) body = `<small>${preview || commitPreview ? tr('正在执行…') : tr('正在检查…')}</small>`;
         else if (draft?.done) body = `<small class="worktree-done">${esc(draft.done)}</small>`;
         else if (draft?.error) body = `<p role="alert">${esc(draft.error)}</p>`;
-        else if (preview) {
+        else if (op === 'merge' && commitPreview?.ready && commitPreview.confirm_token) {
+          body = `<div class="worktree-uncommitted">
+            <small>${tr('将提交 {0} 个未提交改动并合并 {1} 个提交到 {2}。',
+              (commitPreview.uncommitted_files || []).length, commitPreview.ahead_commits || 0,
+              commitPreview.source_branch || tr('源分支'))}</small>
+            ${commitPreview.diffstat ? `<pre class="worktree-diffstat">${esc(commitPreview.diffstat)}</pre>` : ''}
+            <label class="worktree-commit-field">${tr('提交说明')}
+              <input type="text" data-worktree-message="${esc(dispatch)}" value="${esc(draft?.commitMessage || '')}" maxlength="200" readonly aria-label="${tr('提交说明')}" />
+            </label>
+            <button type="button" data-worktree-confirm="merge" data-worktree-dispatch="${esc(dispatch)}">${tr('确认提交并合并')}</button>
+          </div>`;
+        } else if (preview) {
           if (op === 'merge') {
-            body = preview.ready
-              ? `<small>${tr('将把 {0} 个提交合入 {1}。', preview.ahead_commits || 0, preview.source_branch || tr('源分支'))}</small>`
+            if (preview.ready) {
+              body = `<small>${tr('将把 {0} 个提交合入 {1}。', preview.ahead_commits || 0, preview.source_branch || tr('源分支'))}</small>`
                 + (preview.diffstat ? `<pre class="worktree-diffstat">${esc(preview.diffstat)}</pre>` : '')
-                + `<button type="button" data-worktree-confirm="merge" data-worktree-dispatch="${esc(dispatch)}">${tr('确认合并')}</button>`
-              : `<small class="worktree-blocked">${esc(preview.reason || tr('当前不可合并'))}</small>`;
+                + `<button type="button" data-worktree-confirm="merge" data-worktree-dispatch="${esc(dispatch)}">${tr('确认合并')}</button>`;
+            } else if (preview.has_uncommitted && preview.can_commit_and_merge) {
+              const files = preview.uncommitted_files || [];
+              const shown = files.slice(0, 6);
+              body = `<div class="worktree-uncommitted">
+                <small>${tr('工作副本有 {0} 个未提交文件：', files.length)}</small>
+                <div class="worktree-file-list">${shown.map(file => `<code>${esc(file)}</code>`).join('')}${files.length > shown.length ? '<span class="worktree-more">…</span>' : ''}</div>
+                <label class="worktree-commit-field">${tr('提交说明')}
+                  <input type="text" data-worktree-message="${esc(dispatch)}" value="${esc(draft?.commitMessage || '')}" maxlength="200" placeholder="${tr('提交说明（留空自动生成）')}" aria-label="${tr('提交说明')}" />
+                </label>
+                <button type="button" data-worktree-commit-merge="${esc(dispatch)}"${draft?.sending ? ' disabled' : ''}>${tr('提交并合并')}</button>
+              </div>`;
+            } else {
+              body = `<small class="worktree-blocked">${esc(preview.reason || tr('当前不可合并'))}</small>`;
+            }
           } else {
             body = preview.can_discard
               ? `<small>${tr('清理后无法恢复。')}${warnings ? `<br />${warnings}` : ''}</small>`
@@ -2811,18 +2956,14 @@ function render(focusedTurn?: Turn, cohort = computeMultiTaskCohort(state.sessio
           ${body}
         </div>`;
       };
-      const worktreeHtml = worktreeEligible && received.dispatch_id ? `
-        <details class="worktree-action" data-key="${esc(tKey)}:worktree-ops" ${expandedKeys.has(tKey + ':worktree-ops') ? 'open' : ''}>
-          <summary>${tr('工作副本操作')}</summary>
+      const worktreeOpen = openTurnPanels.has(tKey + ':worktree-ops');
+      const worktreeHtml = worktreeOpen && worktreeEligible && received.dispatch_id ? `
+        <div class="turn-panel worktree-action">
           <div class="worktree-actions">
             ${worktreePanel('merge')}
             ${worktreePanel('discard')}
           </div>
-        </details>` : '';
-      const diffEligible = handoffFinished && !!received.dispatch_id && !!received.conversation_id
-        && received.workspace_kind === 'worktree';
-      const diffHtml = diffEligible ? worktreeDiffToolHtml(received.dispatch_id || '', true) : '';
-      const parent = received.dispatch_id;
+        </div>` : '';
       const owned = received.conversation_id && (!hostConversation || received.conversation_id === hostConversation);
       const turnWsTag = workspaceTag(t.workspace_kind);
       const steerDelivered = isRun && turnSteerDelivered(t);
@@ -2912,21 +3053,65 @@ function render(focusedTurn?: Turn, cohort = computeMultiTaskCohort(state.sessio
       const canResumeHere = canContinue(received) && received.session_owner !== undefined && !!received.native_session_id;
       const composing = parent && (owned || canResumeHere) && !received.pending_questions?.length && (canContinue(received) ||
         (received === latest && (received.worker_running || received.status === 'running')) || replyDrafts.has(parent));
-      return `<div class="round-pair${finishing ? ' finishing-turn' : ''}" data-executor="${executor}"${received.origin ? ` data-origin="${esc(received.origin)}"` : ''}>${agBubble}${codexBubble}
-        ${handoffHtml}
-        ${worktreeHtml}
-        ${diffHtml}
-        ${parent && received.conversation_id ? questionCards(received, !!owned) : ''}
-        ${composing ? `<details class="reply-drawer" data-key="${esc(tKey)}:reply" ${expandedKeys.has(tKey + ':reply') ? 'open' : ''}>
-          <summary><span>${canSteer(received) ? tr("插队补充") : tr("回复并继续")}</span><small></small></summary>
-          <form class="reply-compose" data-parent="${esc(parent)}">
+      const replyOpen = openTurnPanels.has(tKey + ':reply');
+      const diffDraftForTurn = parent ? diffDrafts.get(parent) : undefined;
+      const knownDiffCount = diffDraftForTurn?.data?.files.length ?? (dedupFiles.length || undefined);
+      const sendBackEligible = received.status === 'completed' && !!received.handoff_source_dispatch;
+      const sendBackDraft = sendBackEligible ? handoffSendBackDraft(received) : undefined;
+      const sendBackOpen = !!sendBackDraft?.open;
+      const terminalCommand = parent && handoffFinished && (received.cwd || sess.cwd)
+        ? buildTerminalResumeCommand(received, sess) : '';
+      const actions: string[] = [];
+      if (composing && parent) {
+        actions.push(`<button type="button" class="turn-action turn-action-primary" data-toggle-turn-panel="reply" data-turn-panel-key="${esc(tKey)}" data-turn-panel-dispatch="${esc(parent)}" aria-expanded="${replyOpen}">${actionIcon('M3.5 6.5h7a3 3 0 0 1 0 6H6M6.5 3.5 3.5 6.5l3 3')}${tr("回复并继续")}</button>`);
+      }
+      if (diffEligible && parent) {
+        actions.push(`<button type="button" class="turn-action diff-review-button" data-open-diff-dispatch="${esc(parent)}" aria-pressed="${diffDrawerDispatch === parent}">${actionIcon('M4 2.5v11M12 2.5v11M2.5 5h3M10.5 11h3M10.5 5h3M2.5 11h3')}${knownDiffCount ? tr('审阅 Diff（{0}）', knownDiffCount) : tr('审阅 Diff')}</button>`);
+      }
+      if (worktreeEligible && parent) {
+        actions.push(`<button type="button" class="turn-action" data-toggle-turn-panel="worktree-ops" data-turn-panel-key="${esc(tKey)}" data-turn-panel-dispatch="${esc(parent)}" aria-expanded="${openTurnPanels.has(tKey + ':worktree-ops')}">${actionIcon('M5 2.5v7M11 6.5v3M5 9.5c0 1.5 2 2 4 2M11 4.5a1.5 1.5 0 1 0 .1 0M5 3a1.5 1.5 0 1 0 .1 0M5 11a1.5 1.5 0 1 0 .1 0')}${tr("工作副本")}</button>`);
+      }
+      if (handoffTargets.length && handoffDispatch) {
+        actions.push(`<button type="button" class="turn-action" data-toggle-turn-panel="handoff" data-turn-panel-key="${esc(tKey)}" data-turn-panel-dispatch="${esc(handoffDispatch)}" aria-expanded="${handoffOpen}">${actionIcon('M5 11 11 5M6.5 5H11v4.5')}${tr("转交评审")}</button>`);
+      }
+      if (sendBackEligible && parent) {
+        actions.push(`<button type="button" class="turn-action" data-open-handoff-sendback="${esc(parent)}" aria-expanded="${sendBackOpen}">${actionIcon('M3.5 7h6.5a2.5 2.5 0 0 1 0 5H7M6 4 3 7l3 3')}${esc(tr("将评审意见发回 {0} 修复", handoffSourceLabel(received)))}</button>`);
+      }
+      if (parent && terminalCommand) {
+        actions.push(`<button type="button" class="turn-action terminal-action" data-terminal-resume="${esc(parent)}" title="${esc(terminalCommand)}">${actionIcon('M3 4.5 6.5 8 3 11.5M8.5 11.5H13')}${tr("终端接管")}</button>`);
+      }
+      const sendBackDone = sendBackEligible && sendBackDraft?.done && !sendBackDraft.open
+        ? `<p class="turn-action-feedback" role="status">${esc(sendBackDraft.done)}</p>` : '';
+      const actionsHtml = actions.length
+        ? `<div class="turn-actions-bar" role="group" aria-label="${tr('本轮操作')}">${actions.join('')}</div>${sendBackDone}`
+        : sendBackDone;
+      const sendBackHtml = sendBackEligible && parent && sendBackDraft?.open ? `
+        <div class="turn-panel handoff-sendback-panel">
+          <form class="handoff-sendback-form" data-handoff-sendback="${esc(parent)}">
+            <div class="turn-panel-title">${tr('将评审意见发回 {0} 修复', handoffSourceLabel(received))}</div>
+            <textarea rows="4" data-editor="handoff-sendback:${esc(parent)}" data-handoff-sendback-editor="${esc(parent)}" maxlength="8000" aria-label="${tr('发回修复说明')}"${sendBackDraft.sending ? ' readonly' : ''}>${esc(sendBackDraft.text)}</textarea>
+            <div class="handoff-sendback-actions">
+              <button type="button" data-handoff-sendback-cancel="${esc(parent)}"${sendBackDraft.sending ? ' disabled' : ''}>${tr('取消')}</button>
+              <button type="submit"${sendBackDraft.sending ? ' disabled' : ''}>${sendBackDraft.sending ? tr('正在发送…') : tr('发送修复')}</button>
+            </div>
+            ${sendBackDraft.error ? `<p role="alert">${esc(sendBackDraft.error)}</p>` : ''}
+          </form>
+        </div>` : '';
+      const replyFormHtml = composing && parent ? `<form class="reply-compose turn-reply-compose" data-parent="${esc(parent)}"${replyOpen ? '' : ' hidden'}>
           <textarea rows="2" required data-editor="reply:${esc(parent)}" maxlength="1000000" aria-label="${tr("回复本轮")}" placeholder="${tr("写下给执行器的回复…")}"></textarea>
           ${canResumeHere?chatSelect()+ownershipField(received):''}
           ${executor==='dsh' && app && !allHistory && !demoMode && received.continue_revision && !canSteer(received) &&
             received.conversation_id===state.conversation_id && (!received.session_owner || received.session_owner===senderChat()) ? `<label class="receipt-choice">${language==='en'?'Receipt':'本次回执'}
             <select data-receipt><option value="">${language==='en'?'Inherit':'继承父单'}</option><option value="normal">${language==='en'?'Normal':'正常通知'}</option><option value="silent">${language==='en'?'Silent':'静默完成'}</option></select></label>` : ''}
           <div class="reply-actions"><small></small><button type="submit">${tr("回复并继续")}</button></div>
-          <p role="alert" hidden></p></form></details>` : ''}</div>`;
+          <p role="alert" hidden></p></form>` : '';
+      return `<div class="round-pair${finishing ? ' finishing-turn' : ''}" data-executor="${executor}"${received.origin ? ` data-origin="${esc(received.origin)}"` : ''}>${agBubble}${codexBubble}
+        ${actionsHtml}
+        ${handoffHtml}
+        ${worktreeHtml}
+        ${sendBackHtml}
+        ${replyFormHtml}
+        ${parent && received.conversation_id ? questionCards(received, !!owned) : ''}</div>`;
     });
 
   for (const key of turnMeters.keys()) if (!retainedMeters.has(key)) turnMeters.delete(key);
@@ -2959,6 +3144,7 @@ function render(focusedTurn?: Turn, cohort = computeMultiTaskCohort(state.sessio
   paintRunningMeters();
   updateQuietTimes();
   updateLiveTimers();
+  if (typeof syncDiffDrawer === 'function') syncDiffDrawer(sess);
 
   // Scroll gently to bottom when a new turn arrives or while running in autoFollow
   const turnKey = `${sess.session_id}:${activeTurn?.turn_id || ''}:${activeTurn?.events?.length || 0}:${activeTurn?.status || ''}:${activeTurn?.last_event_ms ?? ''}:${activeTurn?.omitted_events || 0}:${rowKey(sess)}`;
@@ -3078,6 +3264,12 @@ function applyIncoming(next: DashboardState, preserveSelection = false): void {
     receiptDrafts.clear();
     deckExpanded = false;
     deckFolded = undefined;
+    if (diffDrawerDispatch) {
+      diffDrawerDispatch = null;
+      diffDrawerPendingFile = null;
+      reviewEditor = null;
+      syncDiffDrawer();
+    }
     // Never carry an open settings dialog to another chat.
     for (const id of ['model-settings', 'defaults-dialog', 'workspace-dialog','dispatch-tools']) {
       const dialog = document.getElementById(id) as HTMLDialogElement | null;
@@ -4891,15 +5083,22 @@ function worktreeDraft(dispatch: string, op: WorktreeOp): WorktreeDraft {
   const key = `${dispatch}:${op}`;
   let draft = worktreeDrafts.get(key);
   if (!draft) {
-    draft = {error:'', sending:false, done:''};
+    draft = {commitMessage: '', error:'', sending:false, done:''};
     worktreeDrafts.set(key, draft);
   }
   return draft;
 }
 
+type WorktreeCallOptions = { commitUncommitted?: boolean; commitMessage?: string };
+
 async function callWorktreeTool(op: WorktreeOp, dispatch: string, conversation: string, dryRun: boolean,
-                                 token = ''): Promise<WorktreePreview> {
-  const args = {dispatch_id:dispatch, conversation_id:conversation, dry_run:dryRun, confirm_token:token};
+                                 token = '', options: WorktreeCallOptions = {}): Promise<WorktreePreview> {
+  const args: Record<string, unknown> = {dispatch_id:dispatch, conversation_id:conversation,
+    dry_run:dryRun, confirm_token:token};
+  if (op === 'merge' && options.commitUncommitted) {
+    args.commit_uncommitted = true;
+    args.commit_message = options.commitMessage || '';
+  }
   const tool = op === 'merge' ? 'merge_monitor_worktree' : 'discard_monitor_worktree';
   type WorktreeResult = {worktree_receipt?: WorktreePreview; error?: string};
   let result: WorktreeResult | undefined;
@@ -4921,7 +5120,7 @@ async function callWorktreeTool(op: WorktreeOp, dispatch: string, conversation: 
 }
 
 async function previewWorktree(op: WorktreeOp, dispatch: string): Promise<void> {
-  const turn = replyTurn(dispatch);
+  const turn = findTurnByDispatch(dispatch) || replyTurn(dispatch);
   if (!turn?.conversation_id) return;
   const draft = worktreeDraft(dispatch, op);
   if (draft.sending) return;
@@ -4929,6 +5128,7 @@ async function previewWorktree(op: WorktreeOp, dispatch: string): Promise<void> 
   draft.error = '';
   draft.done = '';
   draft.preview = undefined;
+  draft.commitPreview = undefined;
   render();
   try {
     draft.preview = await callWorktreeTool(op, dispatch, turn.conversation_id, true);
@@ -4940,18 +5140,48 @@ async function previewWorktree(op: WorktreeOp, dispatch: string): Promise<void> 
   }
 }
 
+async function previewCommitMerge(dispatch: string): Promise<void> {
+  const turn = findTurnByDispatch(dispatch) || replyTurn(dispatch);
+  if (!turn?.conversation_id) return;
+  const draft = worktreeDraft(dispatch, 'merge');
+  if (draft.sending) return;
+  draft.sending = true;
+  draft.error = '';
+  draft.done = '';
+  draft.commitPreview = undefined;
+  render();
+  try {
+    draft.commitPreview = await callWorktreeTool('merge', dispatch, turn.conversation_id, true, '', {
+      commitUncommitted: true,
+      commitMessage: (draft.commitMessage || '').trim(),
+    });
+  } catch (error) {
+    draft.error = error instanceof Error ? error.message : String(error);
+  } finally {
+    draft.sending = false;
+    render();
+  }
+}
+
 async function confirmWorktree(op: WorktreeOp, dispatch: string): Promise<void> {
-  const turn = replyTurn(dispatch);
+  const turn = findTurnByDispatch(dispatch) || replyTurn(dispatch);
   const draft = worktreeDraft(dispatch, op);
-  const token = draft.preview?.confirm_token;
+  const commit = op === 'merge' && !!draft.commitPreview?.confirm_token;
+  const token = commit ? draft.commitPreview?.confirm_token : draft.preview?.confirm_token;
   if (!turn?.conversation_id || !token || draft.sending) return;
   draft.sending = true;
   draft.error = '';
   render();
   try {
-    await callWorktreeTool(op, dispatch, turn.conversation_id, false, token);
+    const receipt = await callWorktreeTool(op, dispatch, turn.conversation_id, false, token,
+      commit ? {commitUncommitted: true, commitMessage: (draft.commitMessage || '').trim()} : {});
     draft.preview = undefined;
-    draft.done = op === 'merge' ? tr('已合并到源分支。') : tr('已清理工作副本。');
+    draft.commitPreview = undefined;
+    draft.done = op === 'merge'
+      ? (commit && receipt.committed_uncommitted
+          ? tr('已提交并合并到源分支（提交 {0}）。', (receipt.commit_head || '').slice(0, 12) || '—')
+          : tr('已合并到源分支。'))
+      : tr('已清理工作副本。');
     lastFingerprint = '';
     void pollNow();
   } catch (error) {
@@ -4960,6 +5190,10 @@ async function confirmWorktree(op: WorktreeOp, dispatch: string): Promise<void> 
     draft.sending = false;
     render();
   }
+}
+
+function diffFileAnchor(dispatch: string, path: string): string {
+  return `diff-file-${encodeURIComponent(dispatch)}-${encodeURIComponent(path)}`;
 }
 
 function diffLineHtml(dispatch: string, file: WorktreeDiffFile, line: WorktreeDiffLine, revision: string): string {
@@ -5002,7 +5236,7 @@ function diffFileHtml(dispatch: string, file: WorktreeDiffFile, revision: string
       <div class="diff-hunk-head">${esc(hunk.header)}</div>
       ${hunk.lines.map(line => diffLineHtml(dispatch, file, line, revision)).join('')}
     </div>`).join('');
-  return `<details class="diff-file" open>
+  return `<details class="diff-file" id="${esc(diffFileAnchor(dispatch, file.path))}" data-diff-file="${esc(file.path)}" open>
     <summary><span class="diff-status s-${esc(file.status || 'modified')}">${esc(label)}</span>
       <code>${esc(heading)}</code>${file.truncated ? `<span class="diff-warn">${tr('已截断')}</span>` : ''}</summary>
     ${body}
@@ -5022,63 +5256,326 @@ function reviewCommentHtml(dispatch: string, comment: ReviewComment, revision: s
   </div>`;
 }
 
-function reviewBarHtml(dispatch: string, revision: string): string {
+function draftCommentsHtml(dispatch: string, revision: string): string {
   const comments = reviewFor(dispatch);
   if (!comments.length) return '';
   const stale = comments.filter(comment => reviewCommentStale(comment, revision)).length;
-  const turn = replyTurn(dispatch);
+  return `<section class="diff-draft-comments" aria-label="${tr('草稿批注')}">
+    <div class="diff-draft-head">
+      <strong>${tr('草稿批注（{0}）', comments.length)}</strong>
+      ${stale ? `<span class="review-stale-count">${tr('{0} 条已过期', stale)}</span>` : ''}
+    </div>
+    <div class="review-list">${comments.map(comment => reviewCommentHtml(dispatch, comment, revision)).join('')}</div>
+  </section>`;
+}
+
+function submittedReviewHistoryHtml(dispatch: string, currentRevision: string): string {
+  const batches = submittedReviewHistory.get(dispatch) || [];
+  if (!batches.length) return '';
+  const total = batches.reduce((count, batch) => count + batch.comments.length, 0);
+  const rows = batches.map(batch => {
+    const superseded = !!currentRevision && batch.diff_revision !== currentRevision;
+    const time = new Date(batch.submitted_ms).toLocaleTimeString(language, {hour: '2-digit', minute: '2-digit'});
+    return `<div class="submitted-batch">
+      <div class="submitted-batch-head">
+        <code>${esc((batch.diff_revision || '').slice(0, 12))}</code>
+        ${superseded ? `<span class="review-superseded">${tr('已基于新版本更新')}</span>` : ''}
+        <small>${esc(time)}</small>
+      </div>
+      ${batch.comments.map(comment => `<div class="submitted-comment">
+        <code>${esc(comment.path)}:${comment.line}</code>
+        <p>${esc(comment.text)}</p>
+      </div>`).join('')}
+    </div>`;
+  }).join('');
+  return `<details class="submitted-review-history">
+    <summary>${tr('已提交批注（{0} 条）', total)}</summary>
+    <div class="submitted-batches">${rows}</div>
+  </details>`;
+}
+
+function drawerReviewBarHtml(dispatch: string, revision: string): string {
+  const comments = reviewFor(dispatch);
+  const stale = comments.filter(comment => reviewCommentStale(comment, revision)).length;
   const fix = reviewSubmitDraft(dispatch, 'fix');
   const handoff = reviewSubmitDraft(dispatch, 'handoff');
-  const targets = (['codex', 'dsh', 'claude'] as const).filter(key => key !== turn?.executor
+  const turn = findTurnByDispatch(dispatch);
+  const handoffTargets = (['codex', 'dsh', 'claude'] as const).filter(key => key !== turn?.executor
     && (state.executors ? state.executors[key]?.available === true : true));
-  const feedback = fix.error || handoff.error || fix.done || handoff.done;
-  return `<div class="review-bar" data-review-bar="${esc(dispatch)}">
-    <div class="review-bar-head"><strong>${tr('已标注 {0} 条批注', comments.length)}</strong>
-      ${stale ? `<span class="review-stale-count">${tr('{0} 条已过期', stale)}</span>` : ''}</div>
-    <div class="review-list">${comments.map(comment => reviewCommentHtml(dispatch, comment, revision)).join('')}</div>
-    <div class="review-actions">
-      <button type="button" data-review-fix="${esc(dispatch)}"${fix.sending ? ' disabled' : ''}>${fix.sending ? tr('正在发回…') : tr('发回当前执行器修复')}</button>
-      <span class="review-handoff-label">${tr('转交评审：')}</span>
-      ${targets.length ? targets.map(key => `<button type="button" data-review-handoff="${key}"
-        data-review-dispatch="${esc(dispatch)}"${handoff.sending ? ' disabled' : ''}>${tr('交给 {0}', executorLabel(key))}</button>`).join('')
-        : `<small class="review-no-target">${tr('暂无可转交的执行器')}</small>`}
+  const feedback = fix.error || fix.done;
+  const handoffFeedback = handoff.error || handoff.done;
+  return `<footer class="diff-drawer-foot review-bar" data-review-bar="${esc(dispatch)}">
+    <div class="review-bar-head">
+      <strong>${tr('待提交批注：{0} 条', comments.length)}</strong>
+      ${stale ? `<span class="review-stale-count">${tr('{0} 条已过期', stale)}</span>` : ''}
     </div>
-    <small class="review-feedback">${esc(feedback || tr('批注先保存在本机草稿；提交后才会发送给执行器。'))}</small>
-  </div>`;
+    ${feedback
+      ? `<small class="review-feedback${fix.error ? ' is-error' : ''}" role="${fix.error ? 'alert' : 'status'}">${esc(feedback)}</small>`
+      : `<small class="review-feedback">${tr('批注先保存在本机草稿；提交后才会发送给执行器。')}</small>`}
+    <div class="review-actions">
+      <button type="button" data-review-clear="${esc(dispatch)}"${!comments.length || fix.sending ? ' disabled' : ''}>${tr('清空草稿')}</button>
+      <button type="button" class="review-primary" data-review-fix="${esc(dispatch)}"${!comments.length || fix.sending ? ' disabled' : ''}>${fix.sending ? tr('正在发回…') : tr('发回当前执行器修复')}</button>
+    </div>
+    ${comments.length && handoffTargets.length ? `<details class="review-handoff-options">
+      <summary>${tr('转交评审：')}</summary>
+      <div class="review-actions review-handoff-targets">
+        ${handoffTargets.map(key => `<button type="button" data-review-handoff="${key}"
+          data-review-dispatch="${esc(dispatch)}"${handoff.sending ? ' disabled' : ''}>${tr('交给 {0}', executorLabel(key))}</button>`).join('')}
+      </div>
+      ${handoffFeedback ? `<small class="review-feedback${handoff.error ? ' is-error' : ''}" role="${handoff.error ? 'alert' : 'status'}">${esc(handoffFeedback)}</small>` : ''}
+    </details>` : ''}
+    ${submittedReviewHistoryHtml(dispatch, revision)}
+  </footer>`;
 }
 
-function reviewDiffHtml(dispatch: string): string {
+function diffDrawerHtml(dispatch: string): string {
+  const turn = findTurnByDispatch(dispatch);
   const draft = diffDrafts.get(dispatch);
   const data = draft?.data;
-  if (!data && !reviewFor(dispatch).length && !draft?.error) return '';
-  const truncated = data?.truncated
-    ? `<span class="diff-warn">${tr('Diff 超出 {0} KiB，已截断', Math.round((data.max_bytes || 0) / 1024))}</span>` : '';
-  const viewer = data ? `<details class="diff-viewer" open>
-      <summary>${tr('完整 Diff · {0} 个文件', data.files.length)}${data.truncated ? tr(' · 已截断') : ''}
-        <code>${esc((data.diff_revision || '').slice(0, 12))}</code></summary>
-      ${truncated}
-      <div class="diff-files">${data.files.length
-        ? data.files.map(file => diffFileHtml(dispatch, file, data.diff_revision)).join('')
-        : `<div class="diff-note">${tr('工作区与基线一致。')}</div>`}</div>
-      ${reviewBarHtml(dispatch, data.diff_revision)}
-    </details>`
-    : (reviewFor(dispatch).length ? reviewBarHtml(dispatch, '') : '');
-  return `<div class="worktree-diff-review">${viewer}
-    ${draft?.error ? `<p role="alert" class="diff-error">${esc(draft.error)}</p>` : ''}</div>`;
+  const revision = data?.diff_revision || '';
+  const count = data?.files.length;
+  const subBits = [
+    turn?.executor ? executorLabel(turn.executor) : '',
+    count != null ? tr('{0} 个文件', count) : '',
+    draft?.loading && !data ? tr('正在加载 Diff…') : '',
+  ].filter(Boolean);
+  const jump = data?.files.length ? `<select class="diff-jump" data-diff-jump aria-label="${tr('跳转到文件')}">
+      ${data.files.map(file => {
+        const heading = file.old_path && file.old_path !== file.path ? `${file.old_path} → ${file.path}` : file.path;
+        return `<option value="${esc(file.path)}">${esc(heading)}</option>`;
+      }).join('')}
+    </select>` : '';
+  const revisionPill = revision
+    ? `<code class="diff-revision" title="${esc(revision)}">${esc(revision.slice(0, 12))}</code>` : '';
+  let body = '';
+  if (draft?.loading && !data) body += `<div class="diff-note">${tr('正在加载 Diff…')}</div>`;
+  if (draft?.error) body += `<p role="alert" class="diff-error">${esc(draft.error)}</p>`;
+  body += draftCommentsHtml(dispatch, revision);
+  if (data) {
+    const truncated = data.truncated
+      ? `<span class="diff-warn">${tr('Diff 超出 {0} KiB，已截断', Math.round((data.max_bytes || 0) / 1024))}</span>` : '';
+    body += `${truncated}<div class="diff-files">${data.files.length
+      ? data.files.map(file => diffFileHtml(dispatch, file, data.diff_revision)).join('')
+      : `<div class="diff-note">${tr('工作区与基线一致。')}</div>`}</div>`;
+  } else if (!draft?.loading && !draft?.error) {
+    body += `<div class="diff-note">${tr('点击「刷新 Diff」加载变更。')}</div>`;
+  }
+  return `<header class="diff-drawer-head">
+      <div class="diff-drawer-title-row">
+        <div class="diff-drawer-title">
+          <strong>${tr('代码 Diff')}</strong>
+          <span class="diff-drawer-sub">${esc(subBits.join(' · '))}</span>
+        </div>
+        <button type="button" class="diff-close-btn" data-close-diff aria-label="${tr('关闭 Diff')}">
+          <span class="diff-close-icon" aria-hidden="true">×</span>
+          <span class="diff-close-wide">${tr('关闭')}</span>
+          <span class="diff-close-narrow">${tr('返回')}</span>
+        </button>
+      </div>
+      <div class="diff-drawer-controls">
+        ${jump}
+        ${revisionPill}
+        <button type="button" class="diff-refresh-btn" data-diff-load="${esc(dispatch)}"${draft?.loading ? ' disabled' : ''}>${tr('刷新 Diff')}</button>
+      </div>
+    </header>
+    <div class="diff-drawer-body" tabindex="-1">${body}</div>
+    ${drawerReviewBarHtml(dispatch, revision)}`;
 }
 
-function worktreeDiffToolHtml(dispatch: string, eligible: boolean): string {
-  if (!eligible || !dispatch) return '';
+function resolveDiffFile(data: WorktreeDiffData, path: string): WorktreeDiffFile | undefined {
+  if (!path) return undefined;
+  const norm = (value: string) => value.replace(/\\/g, '/');
+  const wanted = norm(path);
+  return data.files.find(file => norm(file.path) === wanted || norm(file.old_path) === wanted)
+    || data.files.find(file => wanted.endsWith('/' + norm(file.path))
+      || norm(file.path).endsWith('/' + wanted));
+}
+
+function jumpToDiffFile(path: string): void {
+  const dispatch = diffDrawerDispatch;
+  const drawer = document.getElementById('diff-drawer');
+  const body = drawer?.querySelector<HTMLElement>('.diff-drawer-body');
+  if (!dispatch || !drawer || !body) return;
+  const data = diffDrafts.get(dispatch)?.data;
+  const file = data ? resolveDiffFile(data, path) : undefined;
+  const targetPath = file?.path || path;
+  const target = document.getElementById(diffFileAnchor(dispatch, targetPath));
+  if (target) {
+    const top = target.getBoundingClientRect().top - body.getBoundingClientRect().top + body.scrollTop;
+    body.scrollTo?.({top: Math.max(0, top), behavior: 'smooth'});
+  }
+  const select = drawer.querySelector<HTMLSelectElement>('[data-diff-jump]');
+  if (select && targetPath) select.value = targetPath;
+  diffDrawerPendingFile = null;
+}
+
+function flushPendingDiffJump(): void {
+  const dispatch = diffDrawerDispatch;
+  if (!dispatch || !diffDrawerPendingFile) return;
+  const data = diffDrafts.get(dispatch)?.data;
+  if (!data) return;
+  const path = diffDrawerPendingFile;
+  diffDrawerPendingFile = null;
+  requestAnimationFrame(() => {
+    if (diffDrawerDispatch === dispatch) jumpToDiffFile(path);
+  });
+}
+
+function shellElement(): HTMLElement | null {
+  return typeof document.querySelector === 'function' ? document.querySelector<HTMLElement>('.shell') : null;
+}
+
+function clampDiffDrawerWidth(width: number): number {
+  const shell = shellElement();
+  const shellWidth = shell?.clientWidth || window.innerWidth || 1024;
+  const sidebar = shell?.querySelector<HTMLElement>('.sidebar');
+  const sidebarVisible = !!sidebar && typeof getComputedStyle === 'function'
+    && getComputedStyle(sidebar).display !== 'none';
+  const sidebarWidth = sidebarVisible ? sidebar.getBoundingClientRect().width : 0;
+  const max = Math.max(320, Math.min(shellWidth * 0.62, shellWidth - sidebarWidth - 340 - 6));
+  return Math.round(Math.min(Math.max(width, 320), max));
+}
+
+function applyDiffDrawerWidth(): void {
+  const shell = shellElement();
+  const resizer = document.getElementById('diff-resizer');
+  if (!shell || !resizer) return;
+  if (diffDrawerWidthPreference == null) {
+    const shellWidth = shell.clientWidth || window.innerWidth || 1024;
+    diffDrawerWidthPreference = Math.round(shellWidth * 0.44);
+  }
+  const width = clampDiffDrawerWidth(diffDrawerWidthPreference);
+  shell.style.setProperty('--diff-width', width + 'px');
+  const shellWidth = shell.clientWidth || window.innerWidth || 1024;
+  resizer.setAttribute('aria-valuenow', String(width));
+  resizer.setAttribute('aria-valuemin', '320');
+  resizer.setAttribute('aria-valuemax', String(Math.round(clampDiffDrawerWidth(shellWidth * 0.62))));
+}
+
+function wireDiffResizer(): void {
+  const resizer = document.getElementById('diff-resizer');
+  const drawer = document.getElementById('diff-drawer');
+  const shell = shellElement();
+  if (!resizer || !drawer || !shell || typeof resizer.addEventListener !== 'function') return;
+  let drag: {startX: number; startWidth: number; pointerId: number} | null = null;
+  resizer.addEventListener('pointerdown', event => {
+    const pointer = event as PointerEvent;
+    if (!diffDrawerDispatch || (pointer.pointerType === 'mouse' && pointer.button !== 0)) return;
+    event.preventDefault();
+    drag = {
+      startX: pointer.clientX,
+      startWidth: drawer.getBoundingClientRect().width || diffDrawerWidthPreference || 440,
+      pointerId: pointer.pointerId,
+    };
+    resizer.setPointerCapture?.(pointer.pointerId);
+    shell.classList.add('diff-resizing');
+  });
+  resizer.addEventListener('pointermove', event => {
+    const pointer = event as PointerEvent;
+    if (!drag || pointer.pointerId !== drag.pointerId) return;
+    diffDrawerWidthPreference = drag.startWidth - (pointer.clientX - drag.startX);
+    const current = clampDiffDrawerWidth(diffDrawerWidthPreference);
+    shell.style.setProperty('--diff-width', current + 'px');
+    resizer.setAttribute('aria-valuenow', String(current));
+  });
+  const end = (event: Event) => {
+    const pointer = event as PointerEvent;
+    if (!drag || pointer.pointerId !== drag.pointerId) return;
+    drag = null;
+    shell.classList.remove('diff-resizing');
+    resizer.releasePointerCapture?.(pointer.pointerId);
+  };
+  resizer.addEventListener('pointerup', end);
+  resizer.addEventListener('pointercancel', end);
+  window.addEventListener?.('resize', () => { if (diffDrawerDispatch) applyDiffDrawerWidth(); });
+}
+
+function syncDiffDrawer(selected?: Session): void {
+  const shell = shellElement();
+  const drawer = document.getElementById('diff-drawer');
+  const resizer = document.getElementById('diff-resizer');
+  if (!shell || !drawer || !resizer) return;
+  if (diffDrawerDispatch) {
+    const session = selected ?? (state.sessions || []).find(row => rowKey(row) === selectedKey);
+    const owned = !!session && session.turns.some(turn => turn.dispatch_id === diffDrawerDispatch);
+    if (!owned) {
+      diffDrawerDispatch = null;
+      diffDrawerPendingFile = null;
+      reviewEditor = null;
+    }
+  }
+  const open = !!diffDrawerDispatch;
+  shell.classList.toggle('diff-open', open);
+  resizer.hidden = !open;
+  drawer.hidden = !open;
+  if (!open) {
+    if (drawer.dataset.markup) {
+      drawer.innerHTML = '';
+      drawer.dataset.markup = '';
+    }
+    return;
+  }
+  const dispatch = diffDrawerDispatch!;
+  const markup = diffDrawerHtml(dispatch);
+  if (drawer.dataset.markup !== markup) {
+    const active = document.activeElement as HTMLElement | null;
+    const inside = !!active && drawer.contains(active);
+    const editor = inside && (active.tagName === 'TEXTAREA' || active.tagName === 'INPUT')
+      ? {
+          key: active.dataset.editor || (active.matches('[data-diff-jump]') ? 'jump' : ''),
+          start: (active as HTMLInputElement).selectionStart ?? 0,
+          end: (active as HTMLInputElement).selectionEnd ?? 0,
+          dir: (active as HTMLInputElement).selectionDirection ?? 'none',
+        }
+      : null;
+    const body = drawer.querySelector<HTMLElement>('.diff-drawer-body');
+    const top = body?.scrollTop ?? 0;
+    drawer.innerHTML = markup;
+    drawer.dataset.markup = markup;
+    const nextBody = drawer.querySelector<HTMLElement>('.diff-drawer-body');
+    if (nextBody) nextBody.scrollTop = top;
+    if (editor) {
+      const target = editor.key === 'jump'
+        ? drawer.querySelector<HTMLSelectElement>('[data-diff-jump]')
+        : drawer.querySelector<HTMLTextAreaElement | HTMLInputElement>(`[data-editor="${CSS.escape(editor.key)}"]`);
+      if (target) {
+        target.focus({preventScroll: true});
+        if ('setSelectionRange' in target) target.setSelectionRange(editor.start, editor.end, editor.dir as any);
+      }
+    }
+  }
+  applyDiffDrawerWidth();
+  flushPendingDiffJump();
+}
+
+function openDiffDrawer(dispatch: string, file = ''): void {
+  if (!dispatch) return;
+  diffDrawerDispatch = dispatch;
+  diffDrawerPendingFile = file || null;
   const draft = diffDrafts.get(dispatch);
-  return `<div class="worktree-diff-tool">
-    <button type="button" class="diff-review-button" data-diff-load="${esc(dispatch)}"${draft?.loading ? ' disabled' : ''}>${
-      draft?.loading ? tr('正在加载 Diff…') : draft?.data ? tr('刷新完整 Diff') : tr('审阅完整 Diff')}</button>
-    ${reviewDiffHtml(dispatch)}
-  </div>`;
+  syncDiffDrawer();
+  if (!draft?.data && !draft?.loading) void loadWorktreeDiff(dispatch);
+  else if (draft?.data && file) flushPendingDiffJump();
+}
+
+function closeDiffDrawer(): void {
+  if (!diffDrawerDispatch) return;
+  diffDrawerDispatch = null;
+  diffDrawerPendingFile = null;
+  reviewEditor = null;
+  syncDiffDrawer();
+}
+
+function clearReviewComments(dispatch: string): void {
+  if (!dispatch) return;
+  reviewComments.delete(dispatch);
+  if (reviewEditor?.dispatch === dispatch) reviewEditor = null;
+  persistReviewComments();
+  render();
 }
 
 async function loadWorktreeDiff(dispatch: string): Promise<void> {
-  const turn = replyTurn(dispatch);
+  const turn = findTurnByDispatch(dispatch) || replyTurn(dispatch);
   if (!dispatch || !turn?.conversation_id) return;
   const draft = diffDraft(dispatch);
   if (draft.loading) return;
@@ -5137,7 +5634,7 @@ function removeReviewComment(dispatch: string, id: string): void {
 }
 
 async function submitReviewFix(dispatch: string): Promise<void> {
-  const turn = replyTurn(dispatch);
+  const turn = findTurnByDispatch(dispatch) || replyTurn(dispatch);
   const comments = reviewFor(dispatch);
   if (!turn?.conversation_id || !comments.length) return;
   const draft = reviewSubmitDraft(dispatch, 'fix');
@@ -5167,6 +5664,13 @@ async function submitReviewFix(dispatch: string): Promise<void> {
     if (result?.dispatch_receipt?.dispatch_id !== child) {
       throw Error(result?.error || tr('未收到匹配的派单回执，请重试'));
     }
+    const batchRevision = diffDrafts.get(dispatch)?.data?.diff_revision || comments[0]?.diff_revision || '';
+    const history = submittedReviewHistory.get(dispatch) || [];
+    submittedReviewHistory.set(dispatch, [...history, {
+      diff_revision: batchRevision,
+      submitted_ms: Date.now(),
+      comments: comments.map(comment => ({...comment})),
+    }]);
     reviewComments.delete(dispatch);
     persistReviewComments();
     draft.done = tr('已发回当前执行器修复。');
@@ -5242,6 +5746,95 @@ async function submitReviewHandoff(button: HTMLButtonElement): Promise<void> {
   }
 }
 
+function toggleHandoffSendBack(turn: Turn): void {
+  const dispatch = turn.dispatch_id || '';
+  if (!dispatch) return;
+  const draft = handoffSendBackDraft(turn);
+  draft.open = !draft.open;
+  draft.error = '';
+  if (draft.open) {
+    draft.done = '';
+    if (!draft.text) draft.text = handoffSendBackText(turn);
+  }
+  render();
+  if (draft.open) requestAnimationFrame(() => {
+    const input = document.querySelector<HTMLTextAreaElement>(
+      `form[data-handoff-sendback="${CSS.escape(dispatch)}"] textarea`);
+    input?.focus({preventScroll: true});
+  });
+}
+
+function cancelHandoffSendBack(dispatch: string): void {
+  const draft = handoffSendBackDrafts.get(dispatch);
+  if (!draft) return;
+  draft.open = false;
+  draft.error = '';
+  render();
+}
+
+async function sendHandoffSendBack(form: HTMLFormElement): Promise<void> {
+  const reviewDispatch = form.dataset.handoffSendback || '';
+  const reviewTurn = findTurnByDispatch(reviewDispatch);
+  const draft = reviewDispatch ? handoffSendBackDrafts.get(reviewDispatch) : undefined;
+  if (!reviewTurn || !draft || draft.sending) return;
+  const sourceDispatch = reviewTurn.handoff_source_dispatch || '';
+  const text = (form.querySelector('textarea')?.value || draft.text || '').trim();
+  if (!sourceDispatch || !text || !reviewTurn.conversation_id) return;
+  draft.text = text;
+  draft.sending = true;
+  draft.error = '';
+  draft.done = '';
+  render();
+  const sourceTurn = findTurnByDispatch(sourceDispatch);
+  const child = draft.childId || crypto.randomUUID();
+  draft.childId = child;
+  const args = {
+    parent_dispatch_id: sourceTurn?.latest_parent || sourceDispatch,
+    dispatch_id: child,
+    conversation_id: reviewTurn.conversation_id,
+    expected_parent_revision: sourceTurn?.continue_revision || '',
+    reply: text,
+    origin: 'panel',
+  };
+  try {
+    type ReplyResult = {dispatch_receipt?:{dispatch_id:string}; error?:string};
+    let result: ReplyResult | undefined;
+    if (isWebMode) {
+      const response = await fetch('/api/dispatch/continue', {method:'POST',
+        headers:{'Content-Type':'application/json', 'X-Monitor-Action':'continue'}, body:JSON.stringify(args)});
+      result = await response.json();
+      if (!response.ok) throw Error(result?.error || tr('发回修复失败，请重试'));
+    } else {
+      if (!app || !connected) throw Error(tr('面板尚未连接，请稍后重试'));
+      const response = await app.callServerTool({name:'continue_monitor_dispatch', arguments:args});
+      result = response.structuredContent as ReplyResult;
+      if (response.isError) throw Error(result?.error || tr('发回修复失败，请重试'));
+    }
+    if (result?.dispatch_receipt?.dispatch_id !== child) {
+      throw Error(result?.error || tr('未收到匹配的派单回执，请重试'));
+    }
+    draft.open = false;
+    draft.done = tr('已将评审意见发回 {0} 修复。', handoffSourceLabel(reviewTurn));
+    draft.error = '';
+    draft.text = '';
+    draft.childId = '';
+    if (sourceTurn) sourceTurn.can_continue = false;
+    pinnedTarget = {dispatchId: child};
+    pinResolved = false;
+    runningAtPinRelease = null;
+    stateEpoch++;
+    lastFingerprint = '';
+    void pollNow();
+  } catch (error) {
+    draft.error = error instanceof Error ? error.message : String(error);
+    lastFingerprint = '';
+    void pollNow();
+  } finally {
+    draft.sending = false;
+    render();
+  }
+}
+
 function wireFollowupHint() {
   const bar = document.getElementById('dispatch-followup');
   const button = document.getElementById('followup-help');
@@ -5302,6 +5895,7 @@ function wireFollowupHint() {
 function wireControls(): void {
   syncFollowup = wireFollowupHint();
   wireDeckSize(()=>{deckExpanded=true;render()});
+  wireDiffResizer();
   const sessionActions = wireTaskTools({
     current:()=>state, find:replyTurn, escape:esc,
     save:async args=>{
@@ -5321,6 +5915,30 @@ function wireControls(): void {
     }
   });
   const feed = document.getElementById('chat-feed');
+  const diffDrawerEl = document.getElementById('diff-drawer');
+  diffDrawerEl?.addEventListener?.('input', event => {
+    const input = event.target as HTMLTextAreaElement;
+    if (input.form?.dataset.review) {
+      if (reviewEditor) reviewEditor.text = input.value;
+    }
+  });
+  diffDrawerEl?.addEventListener?.('submit', event => {
+    const form = event.target as HTMLFormElement;
+    if (form.dataset.review) {
+      event.preventDefault();
+      saveReviewComment(form);
+    }
+  });
+  diffDrawerEl?.addEventListener?.('change', event => {
+    const select = (event.target as Element).closest<HTMLSelectElement>('[data-diff-jump]');
+    if (select) jumpToDiffFile(select.value);
+  });
+  document.addEventListener?.('keydown', event => {
+    if (event.key !== 'Escape' || event.defaultPrevented || !diffDrawerDispatch) return;
+    const modal = typeof document.querySelector === 'function' ? document.querySelector('dialog[open]') : null;
+    if (modal) return;
+    closeDiffDrawer();
+  });
   document.addEventListener?.('selectionchange', () => {
     const selection = window.getSelection?.();
     if (feedUpdateDeferred && (!selection || selection.isCollapsed || !feed?.contains(selection.anchorNode))) render();
@@ -5382,6 +6000,16 @@ function wireControls(): void {
   });
   feed?.addEventListener('input', event => {
     const input = event.target as HTMLTextAreaElement;
+    if ((input as HTMLInputElement).matches?.('[data-worktree-message]')) {
+      const dispatch = (input as HTMLInputElement).dataset.worktreeMessage || '';
+      if (dispatch) worktreeDraft(dispatch, 'merge').commitMessage = input.value;
+      return;
+    }
+    if (input.form?.dataset.handoffSendback) {
+      const draft = handoffSendBackDrafts.get(input.form.dataset.handoffSendback);
+      if (draft) draft.text = input.value;
+      return;
+    }
     if (input.form?.dataset.question) {
       editQuestion(input.form, input);
       return;
@@ -5422,6 +6050,7 @@ function wireControls(): void {
   feed?.addEventListener('submit', event => {
     event.preventDefault();
     const form = event.target as HTMLFormElement;
+    if (form.dataset.handoffSendback) { void sendHandoffSendBack(form); return; }
     if (form.dataset.handoff) return;
     if (form.dataset.question) void sendQuestion(form);
     else if (form.dataset.review) saveReviewComment(form);
@@ -5508,6 +6137,34 @@ function wireControls(): void {
       }
       return;
     }
+    const closedDrawer = (event.target as Element).closest<HTMLButtonElement>('[data-close-diff]');
+    if (closedDrawer) {
+      closeDiffDrawer();
+      return;
+    }
+    const openDiff = (event.target as Element).closest<HTMLButtonElement>('[data-open-diff-dispatch]');
+    if (openDiff) {
+      openDiffDrawer(openDiff.dataset.openDiffDispatch || '', openDiff.dataset.openDiffFile || '');
+      return;
+    }
+    const turnPanelToggle = (event.target as Element).closest<HTMLButtonElement>('[data-toggle-turn-panel]');
+    if (turnPanelToggle) {
+      const panel = turnPanelToggle.dataset.toggleTurnPanel || '';
+      const key = `${turnPanelToggle.dataset.turnPanelKey || ''}:${panel}`;
+      const opening = !openTurnPanels.has(key);
+      if (opening) openTurnPanels.add(key);
+      else openTurnPanels.delete(key);
+      render();
+      if (opening && panel === 'reply') {
+        const dispatch = turnPanelToggle.dataset.turnPanelDispatch || '';
+        requestAnimationFrame(() => {
+          const input = document.querySelector<HTMLTextAreaElement>(
+            `form[data-parent="${CSS.escape(dispatch)}"] textarea`);
+          input?.focus({preventScroll: true});
+        });
+      }
+      return;
+    }
     const diffLoad = (event.target as Element).closest<HTMLButtonElement>('[data-diff-load]');
     if (diffLoad) {
       void loadWorktreeDiff(diffLoad.dataset.diffLoad || '');
@@ -5515,11 +6172,18 @@ function wireControls(): void {
     }
     const diffComment = (event.target as Element).closest<HTMLButtonElement>('[data-diff-comment]');
     if (diffComment) {
-      reviewEditor = {dispatch:diffComment.dataset.diffDispatch || '',
-        path:diffComment.dataset.diffPath || '',
-        side:diffComment.dataset.diffSide === 'old' ? 'old' : 'new',
-        line:Number(diffComment.dataset.diffLine), snippet:diffComment.dataset.diffSnippet || '', text:''};
+      const dispatch = diffComment.dataset.diffDispatch || '';
+      const path = diffComment.dataset.diffPath || '';
+      const side = diffComment.dataset.diffSide === 'old' ? 'old' : 'new';
+      const line = Number(diffComment.dataset.diffLine);
+      reviewEditor = {dispatch, path, side, line,
+        snippet:diffComment.dataset.diffSnippet || '', text:''};
       render();
+      requestAnimationFrame(() => {
+        const input = document.querySelector<HTMLTextAreaElement>(
+          `#diff-drawer textarea[data-editor="${CSS.escape(reviewAnchor(dispatch, path, side, line))}"]`);
+        input?.focus({preventScroll: true});
+      });
       return;
     }
     const reviewCancel = (event.target as Element).closest<HTMLButtonElement>('[data-review-cancel]');
@@ -5533,6 +6197,11 @@ function wireControls(): void {
       removeReviewComment(reviewRemove.dataset.reviewDispatch || '', reviewRemove.dataset.reviewRemove || '');
       return;
     }
+    const reviewClear = (event.target as Element).closest<HTMLButtonElement>('[data-review-clear]');
+    if (reviewClear) {
+      clearReviewComments(reviewClear.dataset.reviewClear || '');
+      return;
+    }
     const reviewFix = (event.target as Element).closest<HTMLButtonElement>('[data-review-fix]');
     if (reviewFix) {
       void submitReviewFix(reviewFix.dataset.reviewFix || '');
@@ -5541,6 +6210,11 @@ function wireControls(): void {
     const reviewHandoff = (event.target as Element).closest<HTMLButtonElement>('[data-review-handoff]');
     if (reviewHandoff) {
       void submitReviewHandoff(reviewHandoff);
+      return;
+    }
+    const worktreeCommitMerge = (event.target as Element).closest<HTMLButtonElement>('[data-worktree-commit-merge]');
+    if (worktreeCommitMerge) {
+      void previewCommitMerge(worktreeCommitMerge.dataset.worktreeCommitMerge || '');
       return;
     }
     const worktreeOp = (event.target as Element).closest<HTMLButtonElement>('[data-worktree-op]');
@@ -5556,6 +6230,22 @@ function wireControls(): void {
     }
     const handoff = (event.target as Element).closest<HTMLButtonElement>('[data-handoff-target]');
     if (handoff) { void sendHandoff(handoff); return; }
+    const sendBackOpen = (event.target as Element).closest<HTMLButtonElement>('[data-open-handoff-sendback]');
+    if (sendBackOpen) {
+      const turn = findTurnByDispatch(sendBackOpen.dataset.openHandoffSendback || '');
+      if (turn) toggleHandoffSendBack(turn);
+      return;
+    }
+    const sendBackCancel = (event.target as Element).closest<HTMLButtonElement>('[data-handoff-sendback-cancel]');
+    if (sendBackCancel) {
+      cancelHandoffSendBack(sendBackCancel.dataset.handoffSendbackCancel || '');
+      return;
+    }
+    const terminalResume = (event.target as Element).closest<HTMLButtonElement>('[data-terminal-resume]');
+    if (terminalResume) {
+      void copyTerminalResume(terminalResume.dataset.terminalResume || '');
+      return;
+    }
     const stop = (event.target as Element).closest<HTMLButtonElement>('[data-stop-job]');
     if (stop) {
       const token = stop.dataset.run!;

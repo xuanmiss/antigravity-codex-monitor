@@ -1338,7 +1338,10 @@ ${dshLicense}
       <small id="monitor-version"></small>
     </div>
   </section>
+  <div id="diff-resizer" class="diff-resizer" hidden role="separator" aria-orientation="vertical" aria-label="调整 Diff 面板宽度"></div>
+  <aside id="diff-drawer" class="diff-drawer" hidden aria-label="代码变更 Diff"></aside>
 </div>
+<div id="terminal-toast" class="terminal-toast" role="status" aria-live="polite" hidden></div>
 <script>${js}</script>
 </body>
 </html>`;

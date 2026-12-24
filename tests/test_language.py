@@ -1,6 +1,8 @@
 """Checks for a Chinese first run, live English switching and the release ZIP's language contract."""
+import json
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 import unittest
@@ -36,6 +38,30 @@ class LanguageTests(unittest.TestCase):
         self.assertEqual(updates.localized_highlights("- 旧版中文摘要")["en"], [])
         self.assertEqual(updates.localized_highlights("- 中文摘要\n## English\n- English summary"),
                          {"zh-CN": ["中文摘要"], "en": ["English summary"]})
+
+    def test_panel_translation_catalog_covers_ui_strings(self):
+        english = json.loads((ROOT / "ui-src/en.json").read_text(encoding="utf-8"))
+        for name in ("app.ts", "build.mjs"):
+            source = (ROOT / "ui-src" / name).read_text(encoding="utf-8")
+            for _, key in re.findall(r"\btr\(\s*([\"'])((?:\\.|(?!\1).)*)\1", source):
+                if re.search(r"[一-鿿]", key):
+                    self.assertIn(key, english, f"{name} missing translation: {key}")
+        for key in (
+            "代码 Diff", "代码变更 Diff", "调整 Diff 面板宽度", "关闭 Diff", "刷新 Diff", "跳转到文件",
+            "审阅 Diff", "审阅 Diff（{0}）", "在代码 Diff 中查看 {0}",
+            "回复并继续", "工作副本", "转交评审", "终端接管", "已复制终端接管命令",
+            "将评审意见发回 {0} 修复", "发送修复", "请根据以下只读评审意见逐项检查并修复：",
+            "草稿批注", "草稿批注（{0}）", "待提交批注：{0} 条", "清空草稿", "已过期",
+            "已提交批注（{0} 条）", "已基于新版本更新", "提交并合并", "确认提交并合并",
+            "提交说明（留空自动生成）", "已提交并合并到源分支（提交 {0}）。", "工作副本有 {0} 个未提交文件：",
+            "返回",
+        ):
+            self.assertIn(key, english)
+        self.assertEqual(english["终端接管"], "Open in terminal")
+        self.assertEqual(english["已复制终端接管命令"], "Terminal resume command copied")
+        self.assertEqual(english["已基于新版本更新"], "Superseded by new revision")
+        self.assertEqual(english["提交并合并"], "Commit & Merge")
+        self.assertEqual(english["确认提交并合并"], "Confirm commit & merge")
 
     @unittest.skipUnless(chromium(), "requires Chromium")
     def test_live_switch_and_reopen(self):

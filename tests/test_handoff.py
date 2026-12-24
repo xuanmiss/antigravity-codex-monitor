@@ -270,6 +270,23 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(result.structuredContent["followup_artifact"],
                          followup_hook.receipt_filename("mcp-handoff"))
 
+    def test_panel_handoff_send_back_and_terminal_hooks(self):
+        page = (PLUGIN / "ui" / "app.html").read_text(encoding="utf-8")
+        source = (PLUGIN.parent / "ui-src" / "app.ts").read_text(encoding="utf-8")
+        for marker in ("data-open-handoff-sendback", "data-handoff-sendback", "data-terminal-resume",
+                       "handoff_source_dispatch", "continue_monitor_dispatch"):
+            self.assertIn(marker, page)
+        for marker in ("将评审意见发回 {0} 修复", "发送修复", "请根据以下只读评审意见逐项检查并修复",
+                       "handoffSendBackText", "buildTerminalResumeCommand", "终端接管",
+                       "已复制终端接管命令", "submittedReviewHistory"):
+            self.assertIn(marker, source)
+        en = json.loads((PLUGIN.parent / "ui-src" / "en.json").read_text(encoding="utf-8"))
+        for key in ("将评审意见发回 {0} 修复", "发送修复", "请根据以下只读评审意见逐项检查并修复：",
+                    "终端接管", "已复制终端接管命令", "原执行器"):
+            self.assertIn(key, en)
+        self.assertEqual(en["将评审意见发回 {0} 修复"], "Send review back to {0} to fix")
+        self.assertEqual(en["已复制终端接管命令"], "Terminal resume command copied")
+
     def test_http_handoff_endpoint_and_scope(self):
         self.job()
 

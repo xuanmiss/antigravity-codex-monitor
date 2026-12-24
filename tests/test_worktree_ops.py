@@ -462,6 +462,21 @@ class WorktreeOpsTests(unittest.TestCase):
             "source", "room", False, preview.structuredContent["worktree_receipt"]["confirm_token"])
         self.assertTrue(confirmed.structuredContent["worktree_receipt"]["merged"])
 
+    def test_panel_commit_and_merge_ui_hooks(self):
+        page = (PLUGIN / "ui" / "app.html").read_text(encoding="utf-8")
+        source = (PLUGIN.parent / "ui-src" / "app.ts").read_text(encoding="utf-8")
+        for marker in ("data-worktree-commit-merge", "data-worktree-message", "data-worktree-confirm",
+                       "commit_uncommitted", "commit_message", "commit_head"):
+            self.assertIn(marker, source)
+        for marker in ("data-worktree-commit-merge", "commit_uncommitted", "commit_message", "data-worktree-message"):
+            self.assertIn(marker, page)
+        for marker in ("提交并合并", "确认提交并合并", "提交说明（留空自动生成）",
+                       "已提交并合并到源分支", "uncommitted_files", "can_commit_and_merge"):
+            self.assertIn(marker, source)
+        for key in ("提交并合并", "确认提交并合并", "提交说明（留空自动生成）",
+                    "工作副本有 {0} 个未提交文件：", "已提交并合并到源分支（提交 {0}）。"):
+            self.assertIn(key, json.loads((PLUGIN.parent / "ui-src" / "en.json").read_text(encoding="utf-8")))
+
     def test_http_merge_and_discard_endpoints_and_scope(self):
         merge_checkout = self.make_worktree()
         self.write(merge_checkout, "src/base.txt", "http")

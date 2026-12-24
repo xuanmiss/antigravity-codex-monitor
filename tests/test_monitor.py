@@ -1958,7 +1958,7 @@ const feed = {querySelectorAll: () => []};
 const context = {
   window: {matchMedia: () => ({matches:true})},
   document: { getElementById: (id) => id === 'chat-feed' ? feed : null, querySelectorAll: () => [] },
-  app: null, refreshConversationMenu: undefined, stopFeedback: new Map(), expandedKeys: new Set(), userToggledTraces: new Map(), earlierEvents: new Map(), handoffDrafts: new Map(),
+  app: null, refreshConversationMenu: undefined, stopFeedback: new Map(), expandedKeys: new Set(), userToggledTraces: new Map(), earlierEvents: new Map(), handoffDrafts: new Map(), openTurnPanels: new Set(), handoffSendBackDrafts: new Map(), worktreeDrafts: new Map(), diffDrafts: new Map(), reviewComments: new Map(), submittedReviewHistory: new Map(), reviewSubmits: new Map(), reviewCommentsLoaded: false, reviewEditor: null, diffDrawerDispatch: null,
   GEMINI_SVG: '', OPENAI_SVG: '', DSH_SVG: '', autoFollow: false, searchQuery: '', selectedSid: null,
   pinnedTarget: null, runningAtPinRelease: null,
 };

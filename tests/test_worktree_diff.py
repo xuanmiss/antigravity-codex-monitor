@@ -304,12 +304,17 @@ rename to src/b.py
     def test_panel_review_formatting_and_stale_revision(self):
         page = (PLUGIN / "ui" / "app.html").read_text(encoding="utf-8")
         # esbuild escapes non-ASCII strings in the bundle; assert its ASCII hooks.
-        for marker in ("data-diff-load", "data-review-fix", "data-review-remove", "get_worktree_diff",
-                       "review-bar", "diff-review-button"):
+        for marker in ("data-diff-load", "data-diff-jump", "data-review-fix", "data-review-clear",
+                       "data-review-remove", "data-close-diff", "data-open-diff-dispatch",
+                       "get_worktree_diff", "review-bar", "diff-review-button",
+                       'id="diff-drawer"', 'id="diff-resizer"', "submitted-review-history"):
             self.assertIn(marker, page)
         source = (PLUGIN.parent / "ui-src" / "app.ts").read_text(encoding="utf-8")
-        for marker in ("审阅完整 Diff", "已标注", "已过期", "发回当前执行器修复", "转交评审"):
+        for marker in ("审阅 Diff", "待提交批注", "已过期", "发回当前执行器修复", "清空草稿",
+                       "转交评审", "已提交批注", "已基于新版本更新", "submittedReviewHistory",
+                       "diff-drawer-foot", "刷新 Diff", "跳转到文件"):
             self.assertIn(marker, source)
+        self.assertNotIn("<div class=\"worktree-diff-review\">", source)
 
         script = r'''
 const assert = require('node:assert/strict');
@@ -321,7 +326,7 @@ const contents = source.replace(/^import \{[\s\S]*?\} from '[^']+';/, '').replac
 const js = esbuild.buildSync({stdin:{contents, loader:'ts', resolveDir:process.cwd()},
   bundle:true, format:'esm', treeShaking:false, write:false}).outputFiles[0].text;
 const window = {}; window.parent = window;
-const api = vm.runInNewContext(js + '\n;({formatReviewComments, reviewCommentStale})', {window});
+const api = vm.runInNewContext(js + '\n;({formatReviewComments, reviewCommentStale, buildTerminalResumeCommand, handoffSendBackText})', {window});
 const comment = {id:'c1', dispatch_id:'job', diff_revision:'rev-1', path:'src/app.ts', side:'new',
   line:12, snippet:'const value = 1', text:'请提取常量'};
 const markdown = api.formatReviewComments([comment], 'fix');
@@ -332,6 +337,22 @@ assert.match(api.formatReviewComments([comment], 'handoff'), /只读/);
 assert.equal(api.reviewCommentStale(comment, 'rev-1'), false);
 assert.equal(api.reviewCommentStale(comment, 'rev-2'), true);
 assert.equal(api.reviewCommentStale(comment, ''), false);
+const sess = {cwd: "/tmp/other"};
+assert.equal(api.buildTerminalResumeCommand({executor:'codex', cwd:"/tmp/it's work"}, sess),
+  "cd '/tmp/it'\\''s work'");
+assert.equal(api.buildTerminalResumeCommand({executor:'codex', cwd:'/repo', native_session_id:"s'1"}, sess),
+  "cd '/repo' && codex resume 's'\\''1'");
+assert.equal(api.buildTerminalResumeCommand({executor:'claude', cwd:'/repo', native_session_id:'abc'}, sess),
+  "cd '/repo' && claude --resume 'abc'");
+assert.equal(api.buildTerminalResumeCommand({executor:'dsh', cwd:'/repo', native_session_id:'abc'}, sess),
+  "cd '/repo'");
+assert.equal(api.buildTerminalResumeCommand({executor:'codex', cwd:'/repo'}, {cwd:'/fallback'}),
+  "cd '/repo'");
+const longReview = {final_message: 'x'.repeat(5000)};
+const sentBack = api.handoffSendBackText(longReview);
+assert.ok(sentBack.length <= 4000);
+assert.match(sentBack, /只读评审意见/);
+assert.equal(api.handoffSendBackText({final_message: '  修复并发问题  '}), '请根据以下只读评审意见逐项检查并修复：\n\n修复并发问题');
 '''
         subprocess.run([shutil.which("node"), "-e", script], cwd=PLUGIN.parent / "ui-src",
                        check=True, timeout=30)
