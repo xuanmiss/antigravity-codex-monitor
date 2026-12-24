@@ -90,7 +90,7 @@ APP_ONLY_META = {"ui": {"visibility": ["app"]}}
 mcp = _MCPServer(
     "antigravity-codex-monitor",
     instructions=(
-        "Monitor dispatches local Codex and DSH tasks from Antigravity and reports their progress. "
+        "Monitor dispatches local Codex, DSH and Claude tasks from Antigravity and reports their progress. "
         "Use the current Antigravity conversation_id for scoped calls. Open the panel or submit a task "
         "with open_codex_monitor, then use continue_monitor_dispatch for a finished turn, "
         "steer_monitor_dispatch for a running turn, reply_to_monitor_question for a pending question, "
@@ -105,7 +105,7 @@ def _panel_context(conversation, cwd=""):
     if conversation and context:
         if cwd:
             context["catalog_cwd"] = cwd
-        if context["executors"]["codex"]["available"] and (context["pending_choice"] or context["route_executor"] != "dsh"):
+        if context["executors"]["codex"]["available"] and (context["pending_choice"] or context["route_executor"] in (None, "codex")):
             pending = context["pending_choice"]
             context["configured_fast"] = model_catalog.configured_fast(
                 conversation, pending["cwd"] if pending else cwd, pending, cli=cli)
@@ -172,7 +172,7 @@ def _state_error(exc):
     name="open_codex_monitor",
     title="antigravity-codex-monitor",
     description=(
-        "Open or restore this conversation's Monitor, submit a new Codex or DSH dispatch, or switch its follow-up "
+        "Open or restore this conversation's Monitor, submit a new Codex, DSH or Claude dispatch, or switch its follow-up "
         "mode. "
         "Submit prompt with a fresh dispatch_id for each new run. Reuse that ID only to recover the original "
         "receipt, which identifies the actual executor and status. The first dispatch uses the chat's default "
@@ -182,9 +182,10 @@ def _state_error(exc):
         "turn, and reply_to_monitor_question for a pending question. "
         "Pass the current conversation_id and include cwd when available. Choose effort for the work: low for "
         "mechanical tasks, medium for routine tasks, high for difficult work, xhigh for critical algorithms or "
-        "concurrency. Use max or ultra only when supported by the Codex model. "
+        "concurrency. Use max or ultra only when supported by the model. "
         "Use persistent only for explicitly requested long-running tasks on a supported Codex model. "
-        "Name a model only when authorized. This turns on custom selection for the sending chat. For Git writes, suggest "
+        "Name a model only when authorized. This turns on custom selection for the sending chat. Optional "
+        "claude_model sets the exact Claude Code model for this dispatch only. For Git writes, suggest "
         "workspace_mode='worktree' for parallel or risky edits. Auto accepts suggestions and isolates "
         "concurrent writes. New DSH writes can override the Git mode for one task. Fixed Codex modes take precedence. Pass followup_mode with "
         "dispatch_id and no prompt to switch an existing dispatch. Follow the receipt and bundled monitor-dispatch skill: "
@@ -211,6 +212,9 @@ def open_codex_monitor(
     ] = None,
     codex_model: Annotated[
         str | None, Field(description="Exact Codex model ID for this task. Automatically enables custom selection for this chat. Omit to use the configured model.")
+    ] = None,
+    claude_model: Annotated[
+        str | None, Field(description="Exact Claude Code model ID for this dispatch only. Null uses the Claude Code configuration.")
     ] = None,
     followup_mode: Annotated[
         str, Field(description="Follow-up delivery: auto, timer, or event. Empty uses automatic delivery on submission.")
@@ -250,6 +254,7 @@ def open_codex_monitor(
                                                      effort, resume_session_id, codex_speed, codex_model,
                                                      followup_mode=followup_mode, dsh_model=dsh_model,
                                                      dsh_allow_subagents=dsh_allow_subagents,
+                                                     claude_model=claude_model,
                                                      workspace_mode=workspace_mode, dsh_mode=dsh_mode, dsh_agent=dsh_agent,dsh_permission=dsh_permission,
                                                      goal_rounds=goal_rounds, report_minutes=report_minutes,
                                                      ownership=ownership,expected_owner_revision=expected_owner_revision, origin="panel" if expected_owner_revision is not None else "agent", **({"alerts":alerts} if alerts else {})),
@@ -308,6 +313,9 @@ def continue_monitor_dispatch(
     codex_model: Annotated[
         str | None, Field(description="Exact Codex model ID for this task. Automatically enables custom selection for this chat. Omit to use the configured model.")
     ] = None,
+    claude_model: Annotated[
+        str | None, Field(description="Exact Claude Code model ID for this run only. Null uses the Claude Code configuration.")
+    ] = None,
     dsh_model: Annotated[
         str | None, Field(description="Exact DSH model ID, optionally provider/model, for this task. Automatically enables custom selection for this chat. Omit to use the configured model.")
     ] = None,
@@ -334,7 +342,7 @@ def continue_monitor_dispatch(
     ] + ([alerts] if alerts else []) + (["keep"] if ownership == "keep" else [])).encode()).hexdigest()
     return _route_result(lambda: routing.continue_dispatch(conversation_id, parent_dispatch_id, child, reply,
         expected_parent_revision=expected_parent_revision, origin=origin, effort=effort, codex_speed=codex_speed,
-        codex_model=codex_model, dsh_model=dsh_model, dsh_allow_subagents=dsh_allow_subagents,
+        codex_model=codex_model, claude_model=claude_model, dsh_model=dsh_model, dsh_allow_subagents=dsh_allow_subagents,
         dsh_permission=dsh_permission, mode=mode, ownership=ownership, expected_owner_revision=expected_owner_revision, **({"alerts":alerts} if alerts else {})),
         conversation_id, focus_dispatch_id=child)
 
@@ -348,7 +356,7 @@ if len("mcp_antigravity-codex-monitor_monitor_" + STEER_DISPATCH_TOOL) > 64:
     name=STEER_DISPATCH_TOOL,
     title="插队发送回复 / Steer running task",
     description=(
-        "Send a steer or queued follow-up to a running Codex or DSH turn. With fallback='continue', a finished "
+        "Send a steer or queued follow-up to a running Codex or DSH turn. Claude turns do not support steering. With fallback='continue', a finished "
         "turn starts a child dispatch. Use reply_to_monitor_question for structured answers. "
         "Reuse steer_id with the same request to retrieve its receipt without delivering another message."
     ),
@@ -550,7 +558,7 @@ def get_dispatch_status(
     title="Poll Codex State",
     description=(
         "Panel-UI-only tool (visibility=['app']); LLM agents must use get_dispatch_status instead. "
-        "Poll the panel snapshot across Codex and DSH tasks, with optional history search and executor refresh. A "
+        "Poll the panel snapshot across Codex, DSH and Claude tasks, with optional history search and executor refresh. A "
         "matching fingerprint returns an unchanged marker."
     ),
     meta=APP_ONLY_META,
@@ -577,7 +585,7 @@ def get_codex_state(
     ] = False,
     query: Annotated[str, Field(description="Search text to filter Monitor history, up to 240 characters.")] = "",
     refresh_executors: Annotated[
-        bool, Field(description="Re-detect locally installed Codex and DSH executors before reading state.")
+        bool, Field(description="Re-detect locally installed Codex, DSH and Claude executors before reading state.")
     ] = False,
     cwd: Annotated[str, Field(description="Absolute workspace path for executor configuration and model discovery.")] = "",
     include_conversation_tasks: Annotated[
@@ -723,7 +731,7 @@ async def dismiss_monitor_upgrade(
     name="cancel_monitor_dispatch",
     title="中止本单任务 / Stop task",
     description=(
-        "Stop one active or queued Codex or DSH dispatch, or withdraw a pending dispatch. Agents must pass its "
+        "Stop one active or queued Codex, DSH or Claude dispatch, or withdraw a pending dispatch. Agents must pass its "
         "dispatch_id and current conversation_id. Panel history calls use the run_token for the selected "
         "dispatch."
     ),
@@ -1067,7 +1075,7 @@ def get_monitor_text(
 
 def _dispatch_message(receipt, route):
     job_id = receipt["dispatch_id"]
-    executor = {"codex": "Codex", "dsh": "DSH"}.get(receipt["executor"])
+    executor = {"codex": "Codex", "dsh": "DSH", "claude": "Claude"}.get(receipt["executor"])
     status = {"pending": localize("等待选择执行器"), "running": localize("执行中"), "completed": localize("已完成"),
               "failed": localize("执行失败"), "aborted": localize("已中止")}.get(receipt["status"], receipt["status"])
     actual = f"{executor} · {status}" if executor else status
@@ -1304,7 +1312,7 @@ def save_new_chat_models(
     title="保存新对话全局默认配置 / Save new chat global defaults",
     description=(
         "Panel-UI-only tool (visibility=['app']). Persist machine-wide defaults for future conversations: "
-        "default_executor (ask, codex, dsh), workspace_mode (auto, worktree, in-place), and codex_speed (inherit, standard, fast). "
+        "default_executor (ask, codex, dsh, claude), workspace_mode (auto, worktree, in-place), and codex_speed (inherit, standard, fast). "
         "codex_transport applies to subsequent Codex launches in all chats. "
         "The DSH completion receipt applies to new tasks in every inheriting chat."
     ),
@@ -1315,7 +1323,7 @@ def save_global_defaults(
     dsh_defaults: Annotated[dict | None, Field(description="Default DSH workspace, execution mode and goal limits.")] = None,
     chat_dsh: Annotated[dict | None, Field(description="DSH workspace, execution mode and goal limits for this chat.")] = None,
     default_executor: Annotated[
-        str | None, Field(description="Default executor for new chats: ask, codex, or dsh. Null preserves the saved value.")
+        str | None, Field(description="Default executor for new chats: ask, codex, dsh, or claude. Null preserves the saved value.")
     ] = None,
     workspace_mode: Annotated[
         str | None, Field(description="Default workspace mode for new chats: auto, worktree or in-place. Null preserves the saved value.")
@@ -1483,7 +1491,7 @@ def cancel_pending_dispatch(
 )
 def confirm_monitor_dispatch(
     dispatch_id: Annotated[str, Field(description="ID of the pending dispatch. Reuse it to recover the existing receipt.")],
-    executor: Annotated[str, Field(description="Executor to select: codex or dsh.")],
+    executor: Annotated[str, Field(description="Executor to select: codex, dsh or claude.")],
     conversation_id: Annotated[str, Field(description="Current Antigravity conversation ID that scopes this call.")],
     cwd: Annotated[str, Field(description="Absolute workspace path for executor configuration and model discovery.")] = "",
     codex_speed: Annotated[
@@ -1503,7 +1511,7 @@ def confirm_monitor_dispatch(
     name="set_monitor_executor",
     title="更改后续执行器 / Change the next executor",
     description=(
-        "Select Codex or DSH for new dispatches in this conversation, including before the first launch "
+        "Select Codex, DSH or Claude for new dispatches in this conversation, including before the first launch "
         "when the chat has a fixed default. Ask mode requires the first choice in the panel, as does any "
         "pending dispatch. Active tasks and native continuations keep their executor. If the switch fails, "
         "stop and report the error. Do not submit the task to the default executor."
@@ -1512,7 +1520,7 @@ def confirm_monitor_dispatch(
     annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
 )
 def set_monitor_executor(
-    executor: Annotated[str, Field(description="Executor to select: codex or dsh.")],
+    executor: Annotated[str, Field(description="Executor to select: codex, dsh or claude.")],
     conversation_id: Annotated[str, Field(description="Current Antigravity conversation ID that scopes this call.")] = "",
     cwd: Annotated[str, Field(description="Absolute workspace path for executor configuration and model discovery.")] = "",
 ) -> CallToolResult:

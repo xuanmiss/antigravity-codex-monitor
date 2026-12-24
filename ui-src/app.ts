@@ -13,7 +13,7 @@ import { wireUpdates, type UpdateAction, type UpdateState } from './updates';
 import { wireQuota, type CodexQuota } from './quota';
 import { diffRows, highlightCode, highlightCommand, renderCommandOutput } from './highlighting';
 
-type Executor = 'codex' | 'dsh';
+type Executor = 'codex' | 'dsh' | 'claude';
 type CodexTransport = 'app-server' | 'exec';
 type CodexSpeed = 'inherit' | 'standard' | 'fast';
 type WorkspaceMode = 'auto' | 'in-place' | 'worktree';
@@ -117,7 +117,7 @@ type Session = {
   executor?: Executor;
   conversation_id?: string;
   dispatch_ids?: string[];
-  direction?: 'ag_to_codex' | 'ag_to_dsh' | 'local_codex';
+  direction?: 'ag_to_codex' | 'ag_to_dsh' | 'ag_to_claude' | 'local_codex';
   cwd: string;
   project: string;
   display_title?: string;
@@ -332,6 +332,8 @@ const MINI_GEMINI_SVG = `<svg class="mini-icon" viewBox="0 0 24 24" aria-hidden=
 const MINI_OPENAI_SVG = `<svg class="mini-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M22.282 9.821a5.985 5.985 0 0 0-.516-4.91 6.046 6.046 0 0 0-6.51-2.9A6.065 6.065 0 0 0 4.981 4.18a5.985 5.985 0 0 0-3.998 2.9 6.046 6.046 0 0 0 .743 7.097 5.98 5.98 0 0 0 .51 4.911 6.051 6.051 0 0 0 6.515 2.9A5.985 5.985 0 0 0 13.26 24a6.056 6.056 0 0 0 5.772-4.206 5.99 5.99 0 0 0 3.997-2.9 6.056 6.056 0 0 0-.747-7.073zM13.26 22.43a4.476 4.476 0 0 1-2.876-1.04l.141-.081 4.779-2.758a.795.795 0 0 0 .392-.681v-6.737l2.02 1.168a.071.071 0 0 1 .038.052v5.583a4.504 4.504 0 0 1-4.494 4.494zM3.6 18.304a4.47 4.47 0 0 1-.535-3.014l.142.085 4.783 2.759a.771.771 0 0 0 .78 0l5.843-3.369v2.332a.08.08 0 0 1-.033.062L9.74 19.95a4.5 4.5 0 0 1-6.14-1.646zM2.34 7.896a4.485 4.485 0 0 1 2.366-1.973V11.6a.766.766 0 0 0 .388.676l5.815 3.355-2.02 1.168a.076.076 0 0 1-.071 0l-4.83-2.786A4.504 4.504 0 0 1 2.34 7.872zm16.597 3.855l-5.833-3.387L15.119 7.2a.076.076 0 0 1 .071 0l4.83 2.791a4.494 4.494 0 0 1-.676 8.105v-5.678a.79.79 0 0 0-.407-.667zm2.01-3.023l-.141-.085-4.774-2.782a.776.776 0 0 0-.785 0L9.409 9.23V6.897a.066.066 0 0 1 .028-.061l4.83-2.787a4.5 4.5 0 0 1 6.68 4.66zm-12.64 4.135l-2.02-1.164a.08.08 0 0 1-.038-.057V6.075a4.5 4.5 0 0 1 7.375-3.453l-.142.08L8.704 5.46a.795.795 0 0 0-.393.681zm1.097-2.365l2.602-1.5 2.607 1.5v2.999l-2.597 1.5-2.607-1.5z"/></svg>`;
 const DSH_SVG = '<svg class="avatar-svg" viewBox="0 0 24 24" aria-hidden="true"><use href="#dsh-official"/></svg>';
 const MINI_DSH_SVG = DSH_SVG.replace('avatar-svg', 'mini-icon mini-dsh');
+const CLAUDE_SVG = '<svg class="avatar-svg" viewBox="0 0 24 24" aria-hidden="true"><use href="#claude-official"/></svg>';
+const MINI_CLAUDE_SVG = CLAUDE_SVG.replace('avatar-svg', 'mini-icon mini-claude');
 const MINI_ARROW_SVG = `<svg class="mini-arrow" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 6h7M6.8 3.2L9.5 6 6.8 8.8"/></svg>`;
 
 const PROJECT_ICONS = `<svg class="proj-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4l4 4-4 4"/></svg>
@@ -346,7 +348,15 @@ function esc(s: unknown): string {
 }
 
 function executorLabel(executor?: Executor): string {
-  return executor === 'dsh' ? 'DSH' : 'Codex';
+  return executor === 'dsh' ? 'DSH' : executor === 'claude' ? 'Claude' : 'Codex';
+}
+
+function executorIcon(executor?: Executor): string {
+  return executor === 'dsh' ? DSH_SVG : executor === 'claude' ? CLAUDE_SVG : OPENAI_SVG;
+}
+
+function miniExecutorIcon(executor?: Executor): string {
+  return executor === 'dsh' ? MINI_DSH_SVG : executor === 'claude' ? MINI_CLAUDE_SVG : MINI_OPENAI_SVG;
 }
 
 let lastSessionTurnKey = '';
@@ -482,7 +492,8 @@ function latestTaskActivity(s: Session): {text: string; waiting?: boolean} {
     }
   }
   if (s.status !== 'running') return {text: tr("状态待核实")};
-  return {text: taskExecutor(s) === 'dsh' ? tr("等待 DSH 返回首条活动…") : tr("等待 Codex 启动并写入活动…"), waiting:true};
+  const exec = taskExecutor(s);
+  return {text: exec === 'dsh' ? tr("等待 DSH 返回首条活动…") : exec === 'claude' ? tr("等待 Claude 返回首条活动…") : tr("等待 Codex 启动并写入活动…"), waiting:true};
 }
 
 function taskTitle(session: Session): string {
@@ -1309,7 +1320,7 @@ function syncRouteUi(executor?: Executor, status?: string, multitask = false): v
   const pending = state.pending_choice;
   const bound = demoMode || (!!app && !!state.conversation_id && (!hostConversation && viewedConversation === null
     || state.conversation_id === panelConversation() || !!pending && !hostConversation));
-  const available = (['codex', 'dsh'] as const).filter(key => state.executors?.[key].available);
+  const available = (['codex', 'dsh', 'claude'] as const).filter(key => state.executors?.[key]?.available);
   const saved = state.route_executor;
   const effective = saved && (!state.executors || available.includes(saved)) ? saved
     : available.length === 1 ? available[0] : null;
@@ -1328,7 +1339,7 @@ function syncRouteUi(executor?: Executor, status?: string, multitask = false): v
   const medal = document.getElementById('brand-medal');
   if (brand && medal && brand.textContent !== executorLabel(route || undefined)) {
     brand.textContent = executorLabel(route || undefined);
-    medal.innerHTML = route === 'dsh' ? DSH_SVG : OPENAI_SVG;
+    medal.innerHTML = executorIcon(route || undefined);
   }
   const showRoute = bound && !!route && !pending;
   toolbarModelExecutor = route || 'codex';
@@ -1342,6 +1353,7 @@ function syncRouteUi(executor?: Executor, status?: string, multitask = false): v
     }
   }
   const showModels = bound && (!modelActions || modelActions.hidden)
+    && toolbarModelExecutor !== 'claude'
     && available.includes(toolbarModelExecutor) && !!settingsFor(toolbarModelExecutor).policy;
   const showWorkspace = bound && !!state.conversation_id && !!state.workspace_mode;
   control.hidden = !showRoute && !showModels && !showWorkspace;
@@ -1488,8 +1500,10 @@ function syncRouteUi(executor?: Executor, status?: string, multitask = false): v
     const key = (btn.dataset.pick || btn.dataset.routePick) as Executor;
     const info = state.executors?.[key];
     btn.disabled = !bound || choiceBusy || !!(btn.dataset.pick && (sendingTo || verifying))
-      || info?.available === false || !!(btn.dataset.pick === 'dsh' && (requested ||
-          (pending?.followup_mode==='timer' && pref?.next_policy==='silent' && picker && !picker.value)));
+      || info?.available === false
+      || !!(btn.dataset.pick && btn.dataset.pick !== 'codex' && requested)
+      || !!(btn.dataset.pick === 'dsh' && (pending?.followup_mode==='timer' && pref?.next_policy==='silent'
+          && picker && !picker.value));
     if (btn.dataset.routePick) {
       btn.setAttribute('aria-pressed', String(route === key));
       btn.dataset.unavailable = String(info?.available === false);
@@ -1499,7 +1513,7 @@ function syncRouteUi(executor?: Executor, status?: string, multitask = false): v
     if (btn.dataset.routePick) btn.setAttribute('aria-label', destination);
   });
   const missing = bound && state.executors ? Object.values(state.executors).filter(e => !e.available) : [];
-  const reason = missing.length === 2 ? missing.map(e => e.reason).filter(Boolean).join(' ') : '';
+  const reason = bound && state.executors && available.length === 0 ? missing.map(e => e.reason).filter(Boolean).join(' ') : '';
   const detect = document.getElementById('menu-detect');
   if (detect) detect.hidden = !bound || demoMode;
   const nativeEntry = document.getElementById('native-entry');
@@ -1914,7 +1928,7 @@ function renderMultiTaskDeck(cohort: Session[], retainedMeters: Set<string>, now
     else if (s.status === 'failed') status = tr("✕ 执行失败");
     else if (s.status === 'aborted') status = tr("■ 已中止");
     const title = esc(taskTitle(s));
-    const html = `<span class="mt-card-top"><span class="mt-exec">${executor === 'dsh' ? MINI_DSH_SVG : MINI_OPENAI_SVG}${executorLabel(executor)}</span>${chip}<span class="mt-title" title="${title}">${title}</span>${waitingBadge(s) || `<span class="mt-status ${statusClass}">${status}</span>`}</span>
+    const html = `<span class="mt-card-top"><span class="mt-exec">${miniExecutorIcon(executor)}${executorLabel(executor)}</span>${chip}<span class="mt-title" title="${title}">${title}</span>${waitingBadge(s) || `<span class="mt-status ${statusClass}">${status}</span>`}</span>
       <span class="mt-card-bottom"><span class="mt-activity${activity.waiting ? ' is-waiting' : ''}" title="${esc(activity.text)}">${esc(activity.text)}</span><span class="mt-view-tag">${selected ? tr("正在查看") : tr("查看日志")}</span></span>${progress}`;
     const previousKey = existing.has(rowKey(s)) ? rowKey(s) : s.dispatch_ids?.map(id => rowKey(s,id)).find(id => existing.has(id));
     const card = existing.get(previousKey) || document.createElement('button');
@@ -2067,7 +2081,7 @@ function render(focusedTurn?: Turn, cohort = computeMultiTaskCohort(state.sessio
     ?? (g.hasRunning || index === 0 || g.sessions.some(s => rowKey(s) === selectedKey));
   if (menusChanged && picker) {
     const active = list.find(s => rowKey(s) === selectedKey);
-    const avatar = (s: Session) => s.executor === 'dsh' ? MINI_DSH_SVG : MINI_OPENAI_SVG;
+    const avatar = (s: Session) => miniExecutorIcon(s.executor);
     const sessionWsTag = (s: Session) => workspaceTag(s.turns.at(-1)?.workspace_kind);
     const trigger = document.getElementById('task-trigger')!;
     trigger.innerHTML = active ? `${avatar(active)}<span class="task-trigger-title">${esc(taskTitle(active))}</span>${sessionWsTag(active)}${waitingBadge(active) || `<span class="task-count">${tr("{0}轮", active.turns.length)}</span>`}`
@@ -2103,7 +2117,7 @@ function render(focusedTurn?: Turn, cohort = computeMultiTaskCohort(state.sessio
             const itemsHtml = g.sessions
               .map((s) => {
                 const firstPrompt = taskTitle(s);
-                const dirIcons = s.direction === 'local_codex' ? `<span class="dir-icons" title="${tr("独立 Codex")}">` + MINI_OPENAI_SVG + '</span>' : `<span class="dir-icons" title="Antigravity → ${executorLabel(s.executor)}">${MINI_GEMINI_SVG}${MINI_ARROW_SVG}${s.executor === 'dsh' ? MINI_DSH_SVG : MINI_OPENAI_SVG}</span>`;
+                const dirIcons = s.direction === 'local_codex' ? `<span class="dir-icons" title="${tr("独立 Codex")}">` + MINI_OPENAI_SVG + '</span>' : `<span class="dir-icons" title="Antigravity → ${executorLabel(s.executor)}">${MINI_GEMINI_SVG}${MINI_ARROW_SVG}${miniExecutorIcon(s.executor)}</span>`;
                 const wsTag = workspaceTag(s.turns.at(-1)?.workspace_kind);
                 return conversationRow(s, 'side-list', `
                   <button class="side-item ${rowKey(s) === selectedKey ? 'active' : ''}" data-executor="${s.executor || 'codex'}" data-sid="${esc(s.session_id)}" data-row="${esc(rowKey(s))}">
@@ -2250,7 +2264,7 @@ function render(focusedTurn?: Turn, cohort = computeMultiTaskCohort(state.sessio
           <span class="thread-name">${esc(sess.project)}</span>
           ${waitingBadge(sess) || (sess.status === 'running' ? `<span class="header-run-dot" title="${tr("执行中")}"></span>` : '')}
         </div>
-        <div class="thread-sub"><span class="who">${activeExecutor === 'dsh' ? MINI_DSH_SVG : MINI_OPENAI_SVG}${esc(dirLabel)}</span><span class="info">${subBits.filter(Boolean).map(bit => `<span>${esc(bit!)}</span>`).join('')}</span></div>
+        <div class="thread-sub"><span class="who">${miniExecutorIcon(activeExecutor)}${esc(dirLabel)}</span><span class="info">${subBits.filter(Boolean).map(bit => `<span>${esc(bit!)}</span>`).join('')}</span></div>
       </div>`;
   }
 
@@ -2312,7 +2326,7 @@ function render(focusedTurn?: Turn, cohort = computeMultiTaskCohort(state.sessio
           ? (inheritedModel || inheritedEffort ? runLabel(inheritedModel, inheritedEffort, t.status) : '')
           : runLabel(t.dispatcher_model, t.dispatcher_effort, t.status);
       const execLabel = runLabel(turnModel(t), t.effort, t.status, executor === 'codex' && ['priority', 'fast'].includes(t.service_tier || ''));
-      const executorAvatar = executor === 'dsh' ? DSH_SVG : OPENAI_SVG;
+      const executorAvatar = executorIcon(executor);
       const executorAvatarCls = 'avatar-cx';
       const executorOnRight = false;
 
@@ -2387,11 +2401,11 @@ function render(focusedTurn?: Turn, cohort = computeMultiTaskCohort(state.sessio
           ? `<span class="step-pill st-run">${tr("已中止")}</span>`
           : t.status === 'unverified' ? `<span class="step-pill">${tr("旧任务的状态待核实")}</span>` : '';
       const waitingCall = t.events.some((ev) => ev.kind === 'command' && ev.phase === 'waiting');
-      const waitingFirst = executor === 'dsh' && !t.events.length && !t.last_event_ms;
+      const waitingFirst = executor !== 'codex' && !t.events.length && !t.last_event_ms;
       const progress = finishing ? tr("执行完成") : waitingFirst ? tr("已派出，等待执行记录") : waitingCall ? tr("等待命令结果") : tr("正在执行");
       const summaryBits = [terminalBadge || (isRun ? progress : tr("已完成执行"))];
       const lastUpdate = t.last_event_ms || t.started_ms;
-      const quiet = isRun && !finishing && executor === 'dsh' && lastUpdate
+      const quiet = isRun && !finishing && executor !== 'codex' && lastUpdate
         ? `<span class="quiet-time" data-since="${lastUpdate}" data-first="${!!waitingFirst}"></span>` : '';
       if (t.cmd_count > 0) summaryBits.push(tr("{0} 条命令", t.cmd_count));
       if (dedupFiles.length > 0) summaryBits.push(tr("{0} 个文件", dedupFiles.length));
@@ -2554,7 +2568,7 @@ function render(focusedTurn?: Turn, cohort = computeMultiTaskCohort(state.sessio
                       <div class="trace-body">
                         ${before ? `<button type="button" class="older-events" data-turn="${esc(t.turn_id)}" data-before="${before}">${tr("查看更早记录（还有 {0} 条）", before)}</button>` : ''}
                         ${t.omitted_files ? `<small>${tr("另有 {0} 条文件记录", t.omitted_files)}</small>` : ''}
-                        ${stepsHtml || `<div class="step-wait">${waitingFirst ? tr("已派给 DSH，等待第一条执行记录…") : executor === 'dsh' ? tr("等待 DSH 下一步") : tr("正在等待返回第一步动作...")}</div>`}
+                        ${stepsHtml || `<div class="step-wait">${waitingFirst ? tr("已派给 {0}，等待第一条执行记录…", executorName) : executor !== 'codex' ? tr("等待 {0} 下一步", executorName) : tr("正在等待返回第一步动作...")}</div>`}
                       </div>
                     </details>`
                   : (turnRail || t.status === 'completed') ? `<div class="trace-drawer">${traceSummary}</div>` : terminalBadge
@@ -2572,8 +2586,8 @@ function render(focusedTurn?: Turn, cohort = computeMultiTaskCohort(state.sessio
                       <div class="rich-body">${formatRichText(reply.text)}</div>${reply.button}
                       ${fileChipsHtml}
                     </div>`
-                  : isRun && (executor !== 'dsh' || (!waitingCall && t.events.length > 0))
-                    ? `<div class="thinking-line"><span class="typing-dots"><span></span><span></span><span></span></span><span>${executor === 'dsh' ? tr("等待 DSH 下一步") : tr("Codex 正在整理执行结果...")}</span></div>`
+                  : isRun && (executor === 'codex' || (!waitingCall && t.events.length > 0))
+                    ? `<div class="thinking-line"><span class="typing-dots"><span></span><span></span><span></span></span><span>${executor !== 'codex' ? tr("等待 {0} 下一步", executorName) : tr("Codex 正在整理执行结果...")}</span></div>`
                     : fileChipsHtml
               }
             </div>
@@ -2661,7 +2675,7 @@ function isDashboardState(value: unknown): value is DashboardState {
   const data = value as DashboardState;
   if (data.changed === false) return typeof data.fingerprint === 'string' && !!data.fingerprint;
   if ([data.fingerprint, data.focus_session_id, data.focus_dispatch_id, data.catalog_cwd].some((value) => value !== undefined && typeof value !== 'string')) return false;
-  const validExecutor = (value: unknown) => value === 'codex' || value === 'dsh';
+  const validExecutor = (value: unknown) => value === 'codex' || value === 'dsh' || value === 'claude';
   if (data.conversation_id !== undefined && typeof data.conversation_id !== 'string') return false;
   if (data.history_keys !== undefined && (!Array.isArray(data.history_keys)
       || !data.history_keys.every(k=>Array.isArray(k) && k.length === 3 && k.every(id=>typeof id === 'string')))) return false;
@@ -2669,7 +2683,8 @@ function isDashboardState(value: unknown): value is DashboardState {
       || !data.history_session_ids.every(id => typeof id === 'string'))) return false;
   if (data.route_executor != null && !validExecutor(data.route_executor)) return false;
   if (data.pending_choice != null && (typeof data.pending_choice.dispatch_id !== 'string' || typeof data.pending_choice.prompt !== 'string')) return false;
-  if (data.executors && [data.executors.codex, data.executors.dsh].some((e) => typeof e?.available !== 'boolean')) return false;
+  if (data.executors && [data.executors.codex, data.executors.dsh,
+      ...(data.executors.claude !== undefined ? [data.executors.claude] : [])].some((e) => typeof e?.available !== 'boolean')) return false;
   return Array.isArray(data.sessions) && data.sessions.every((session) =>
     session && (session.executor === undefined || validExecutor(session.executor)) && typeof session.session_id === 'string' && Array.isArray(session.turns)
     && (session.dispatch_ids === undefined || (Array.isArray(session.dispatch_ids) && session.dispatch_ids.every((id) => typeof id === 'string')))
@@ -3371,6 +3386,9 @@ function emptyModelExecutors(): Executor[] {
 }
 
 function settingsFor(executor: Executor, useGlobal = false) {
+  if (executor === 'claude') {
+    return {policy: 'inherit_only', model: null, effort: null, allow_subagents: true, managed: false, requested: null};
+  }
   if (useGlobal && state.global_defaults) {
     const g = state.global_defaults[executor];
     if (executor === 'dsh') {
@@ -4196,7 +4214,8 @@ function openNativeSessions() {
   const send=form.querySelector<HTMLButtonElement>('[type=submit]')!;
   const input=form.querySelector('textarea')!;
   const recipient=form.querySelector<HTMLElement>('[data-recipient]')!;
-  engine.value=selected?.executor || state.route_executor || 'dsh';
+  const preferred = selected?.executor || state.route_executor;
+  engine.value = preferred === 'codex' || preferred === 'dsh' ? preferred : 'dsh';
   type Native = RouteTarget & {session_id:string;title?:string;prompt?:string;warning?:string;cwd:string};
   const sessions=new Map<string,Native>();
   let next:number|null=null, epoch=0, busy=false;
@@ -4766,7 +4785,7 @@ function wireControls(): void {
     };
     document.getElementById('reopen-choice')!.onclick = () => { deferredDispatch = ''; render(); };
   }
-  for (const [id, icon] of [['choice-source', GEMINI_SVG], ['choice-codex', OPENAI_SVG], ['choice-dsh', DSH_SVG]]) {
+  for (const [id, icon] of [['choice-source', GEMINI_SVG], ['choice-codex', OPENAI_SVG], ['choice-dsh', DSH_SVG], ['choice-claude', CLAUDE_SVG]]) {
     const node = document.getElementById(id);
     if (node) node.innerHTML = icon;
   }

@@ -1,14 +1,16 @@
 # Antigravity Codex Monitor
 
+> This fork is maintained and distributed by [xuanmiss](https://github.com/xuanmiss), forked from [Lyl101010/antigravity-codex-monitor](https://github.com/Lyl101010/antigravity-codex-monitor).
+
 [简体中文](./README.md) · **English** · [🎮 Live Interactive Demo (No Install)](https://lyl101010.github.io/antigravity-codex-monitor/?lang=en)
 
-[![Version](https://img.shields.io/badge/version-2.8.11-3D6470.svg)](https://github.com/Lyl101010/antigravity-codex-monitor/releases/latest)
+[![Version](https://img.shields.io/badge/version-2.8.11-3D6470.svg)](https://github.com/xuanmiss/antigravity-codex-monitor/releases/latest)
 [![Antigravity](https://img.shields.io/badge/Antigravity-2.x%20MCP%20App-C96442.svg)](#quick-install-new-users)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-4B5563.svg)](#quick-install-new-users)
-[![Windows, macOS, and Linux verification](https://github.com/Lyl101010/antigravity-codex-monitor/actions/workflows/verify.yml/badge.svg?branch=main)](https://github.com/Lyl101010/antigravity-codex-monitor/actions/workflows/verify.yml?query=branch%3Amain)
+[![Windows, macOS, and Linux verification](https://github.com/xuanmiss/antigravity-codex-monitor/actions/workflows/verify.yml/badge.svg?branch=main)](https://github.com/xuanmiss/antigravity-codex-monitor/actions/workflows/verify.yml?query=branch%3Amain)
 [![Zero Patch](https://img.shields.io/badge/Zero%20CDP%20%2F%20No%20ASAR-2E7D5B.svg)](#how-it-works--local-data)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
-[![Antigravity Codex Monitor MCP server](https://glama.ai/mcp/servers/Lyl101010/antigravity-codex-monitor/badges/score.svg)](https://glama.ai/mcp/servers/Lyl101010/antigravity-codex-monitor)
+[![Antigravity Codex Monitor MCP server](https://glama.ai/mcp/servers/xuanmiss/antigravity-codex-monitor/badges/score.svg)](https://glama.ai/mcp/servers/xuanmiss/antigravity-codex-monitor)
 [![Listed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-lyl101010-antigravity-codex-monitor-df339f8a/badge.svg)](https://www.tensorblock.co/mcp/servers/github-lyl101010-antigravity-codex-monitor-df339f8a)
 [![Listed in Awesome MCP Servers (Sagargupta16)](https://sagargupta.online/awesome-mcp-servers/badge.svg)](https://github.com/Sagargupta16/awesome-mcp-servers#developer-tools)
 [![Listed on mcpHQ](https://img.shields.io/badge/Listed%20on-mcpHQ-8A2BE2)](https://github.com/mcpHQ/awesome-mcp-servers#developer-tools-and-code-intelligence)
@@ -222,14 +224,14 @@ Pick the case that matches your machine:
 
 Paste this prompt into Antigravity:
 
-> Clone `https://github.com/Lyl101010/antigravity-codex-monitor.git`, read `INSTALL_SKILL.en.md`, and run `python3 -m pip install -r requirements.txt`, `python3 install.py doctor --lang en --json`, `python3 install.py install --lang en --json`, and `python3 install.py verify --lang en --json` to deploy and verify the plugin. If `executors.codex.available` is `true`, use the detected CLI and skip the standalone installation.
+> Clone `https://github.com/xuanmiss/antigravity-codex-monitor.git`, read `INSTALL_SKILL.en.md`, and run `python3 -m pip install -r requirements.txt`, `python3 install.py doctor --lang en --json`, `python3 install.py install --lang en --json`, and `python3 install.py verify --lang en --json` to deploy and verify the plugin. If `executors.codex.available` is `true`, use the detected CLI and skip the standalone installation.
 
 ### Option 2: Install Monitor Manually
 
-Clone the repo or download and extract the latest `.zip` from [Releases](https://github.com/Lyl101010/antigravity-codex-monitor/releases/latest), then run:
+Clone the repo or download and extract the latest `.zip` from [Releases](https://github.com/xuanmiss/antigravity-codex-monitor/releases/latest), then run:
 
 ```bash
-git clone https://github.com/Lyl101010/antigravity-codex-monitor.git
+git clone https://github.com/xuanmiss/antigravity-codex-monitor.git
 cd antigravity-codex-monitor
 
 python3 -m pip install -r requirements.txt
@@ -273,7 +275,7 @@ The dialog shows the Monitor and terminal versions separately. If an older Deskt
 - **Zero data loss**: Version 2 adds optional DSH support while **keeping Codex-only workflows completely unchanged**. Your history, per-chat executor choices, Python environment, MCP env settings, and workspace naming rules all carry over automatically.
 - **One-Prompt Agent Upgrade (paste into Antigravity)**:
   > Please update `antigravity-codex-monitor` to the latest release (download the latest Release ZIP or run `git pull` in my local clone), run `python3 -m pip install -r requirements.txt`, `python3 install.py install --lang en --force`, and `python3 install.py verify --lang en`, and report the result.
-- **Manual CLI Upgrade**: Extract the [latest Release](https://github.com/Lyl101010/antigravity-codex-monitor/releases/latest) (or `git pull`) and run:
+- **Manual CLI Upgrade**: Extract the [latest Release](https://github.com/xuanmiss/antigravity-codex-monitor/releases/latest) (or `git pull`) and run:
   ```bash
   python3 -m pip install -r requirements.txt
   python3 install.py install --lang en --force
@@ -401,11 +403,11 @@ python3 -m unittest discover -s tests -v
 
 ## Star History
 
-<a href="https://www.star-history.com/?repos=Lyl101010%2Fantigravity-codex-monitor&type=date&legend=top-left">
+<a href="https://www.star-history.com/?repos=xuanmiss%2Fantigravity-codex-monitor&type=date&legend=top-left">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=Lyl101010/antigravity-codex-monitor&type=date&theme=dark&legend=top-left" />
-    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=Lyl101010/antigravity-codex-monitor&type=date&legend=top-left" />
-    <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=Lyl101010/antigravity-codex-monitor&type=date&legend=top-left" />
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=xuanmiss/antigravity-codex-monitor&type=date&theme=dark&legend=top-left" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=xuanmiss/antigravity-codex-monitor&type=date&legend=top-left" />
+    <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=xuanmiss/antigravity-codex-monitor&type=date&legend=top-left" />
   </picture>
 </a>
 

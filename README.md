@@ -1,14 +1,16 @@
 # Antigravity Codex Monitor
 
+> 本项目由 [xuanmiss](https://github.com/xuanmiss) 维护和分发，fork 自上游 [Lyl101010/antigravity-codex-monitor](https://github.com/Lyl101010/antigravity-codex-monitor)。
+
 **简体中文** · [English](./README.en.md) · [🎮 在线交互试玩（免安装）](https://lyl101010.github.io/antigravity-codex-monitor/)
 
-[![Version](https://img.shields.io/badge/version-2.8.11-3D6470.svg)](https://github.com/Lyl101010/antigravity-codex-monitor/releases/latest)
+[![Version](https://img.shields.io/badge/version-2.8.11-3D6470.svg)](https://github.com/xuanmiss/antigravity-codex-monitor/releases/latest)
 [![Antigravity](https://img.shields.io/badge/Antigravity-2.x%20MCP%20App-C96442.svg)](#快速安装新用户)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-4B5563.svg)](#快速安装新用户)
-[![Windows、macOS 和 Linux 验证](https://github.com/Lyl101010/antigravity-codex-monitor/actions/workflows/verify.yml/badge.svg?branch=main)](https://github.com/Lyl101010/antigravity-codex-monitor/actions/workflows/verify.yml?query=branch%3Amain)
+[![Windows、macOS 和 Linux 验证](https://github.com/xuanmiss/antigravity-codex-monitor/actions/workflows/verify.yml/badge.svg?branch=main)](https://github.com/xuanmiss/antigravity-codex-monitor/actions/workflows/verify.yml?query=branch%3Amain)
 [![Zero Patch](https://img.shields.io/badge/Zero%20CDP%20%2F%20No%20ASAR-2E7D5B.svg)](#背后是怎么跑的)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
-[![Antigravity Codex Monitor MCP server](https://glama.ai/mcp/servers/Lyl101010/antigravity-codex-monitor/badges/score.svg)](https://glama.ai/mcp/servers/Lyl101010/antigravity-codex-monitor)
+[![Antigravity Codex Monitor MCP server](https://glama.ai/mcp/servers/xuanmiss/antigravity-codex-monitor/badges/score.svg)](https://glama.ai/mcp/servers/xuanmiss/antigravity-codex-monitor)
 [![已收录至 TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-lyl101010-antigravity-codex-monitor-df339f8a/badge.svg)](https://www.tensorblock.co/mcp/servers/github-lyl101010-antigravity-codex-monitor-df339f8a)
 [![已收录至 Awesome MCP Servers（Sagargupta16）](https://sagargupta.online/awesome-mcp-servers/badge.svg)](https://github.com/Sagargupta16/awesome-mcp-servers#developer-tools)
 [![已收录至 mcpHQ](https://img.shields.io/badge/Listed%20on-mcpHQ-8A2BE2)](https://github.com/mcpHQ/awesome-mcp-servers#developer-tools-and-code-intelligence)
@@ -222,14 +224,14 @@ Monitor 使用内置的 `monitor-dispatch` 技能。安装器会保留独立的 
 
 把下面这段话直接发给 Antigravity，它会自动完成克隆、环境体检、安装和真实 MCP 握手验收：
 
-> 请帮我克隆 `https://github.com/Lyl101010/antigravity-codex-monitor.git`，阅读仓库内的 `INSTALL_SKILL.md`，然后依次执行 `python -m pip install -r requirements.txt`、`python install.py doctor --json`、`python install.py install --json` 和 `python install.py verify --json` 完成部署验收。如果 `executors.codex.available` 为 `true`，直接使用检测到的 CLI，跳过独立版安装。
+> 请帮我克隆 `https://github.com/xuanmiss/antigravity-codex-monitor.git`，阅读仓库内的 `INSTALL_SKILL.md`，然后依次执行 `python -m pip install -r requirements.txt`、`python install.py doctor --json`、`python install.py install --json` 和 `python install.py verify --json` 完成部署验收。如果 `executors.codex.available` 为 `true`，直接使用检测到的 CLI，跳过独立版安装。
 
 ### 方式二：手动命令行安装
 
-去 [Releases](https://github.com/Lyl101010/antigravity-codex-monitor/releases/latest) 下载最新版 `.zip` 解压，或 `git clone` 仓库后在目录内运行：
+去 [Releases](https://github.com/xuanmiss/antigravity-codex-monitor/releases/latest) 下载最新版 `.zip` 解压，或 `git clone` 仓库后在目录内运行：
 
 ```bash
-git clone https://github.com/Lyl101010/antigravity-codex-monitor.git
+git clone https://github.com/xuanmiss/antigravity-codex-monitor.git
 cd antigravity-codex-monitor
 
 # 1. 安装 Python 依赖
@@ -280,7 +282,7 @@ python install.py verify
 - **平滑继承全部数据**：2.x 新增可选的 DSH 支持，**只用 Codex 的工作流完全不受影响**；历史记录、对话执行器记忆、Python 环境、MCP 环境变量与工作区命名全部自动保留。
 - **懒人升级（发给 Antigravity）**：
   > 请帮我把 `antigravity-codex-monitor` 更新到最新版本（下载最新 Release 或在本地仓库 `git pull`），在目录里依次执行 `python -m pip install -r requirements.txt`、`python install.py install --force` 和 `python install.py verify`，完成后告诉我结果。
-- **手动升级（3 条命令）**：下载解压 [最新 Release](https://github.com/Lyl101010/antigravity-codex-monitor/releases/latest)（或在原仓库 `git pull`）后运行：
+- **手动升级（3 条命令）**：下载解压 [最新 Release](https://github.com/xuanmiss/antigravity-codex-monitor/releases/latest)（或在原仓库 `git pull`）后运行：
   ```bash
   python -m pip install -r requirements.txt
   python install.py install --force
@@ -408,11 +410,11 @@ python -m unittest discover -s tests -v
 
 ## Star 趋势
 
-<a href="https://www.star-history.com/?repos=Lyl101010%2Fantigravity-codex-monitor&type=date&legend=top-left">
+<a href="https://www.star-history.com/?repos=xuanmiss%2Fantigravity-codex-monitor&type=date&legend=top-left">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=Lyl101010/antigravity-codex-monitor&type=date&theme=dark&legend=top-left" />
-    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=Lyl101010/antigravity-codex-monitor&type=date&legend=top-left" />
-    <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=Lyl101010/antigravity-codex-monitor&type=date&legend=top-left" />
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=xuanmiss/antigravity-codex-monitor&type=date&theme=dark&legend=top-left" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=xuanmiss/antigravity-codex-monitor&type=date&legend=top-left" />
+    <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=xuanmiss/antigravity-codex-monitor&type=date&legend=top-left" />
   </picture>
 </a>
 

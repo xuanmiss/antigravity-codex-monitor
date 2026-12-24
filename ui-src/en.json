@@ -721,5 +721,9 @@
   "未加载 DSH 桌面桥接": "DSH Desktop bridge offline",
   "正在核对派单状态": "Checking dispatch status",
   "DSH 桌面桥接已连接": "DSH Desktop bridge connected",
-  "请先选择属于反重力对话的任务。": "Select a task from an Antigravity chat first."
+  "请先选择属于反重力对话的任务。": "Select a task from an Antigravity chat first.",
+  "等待 Claude 返回首条活动…": "Waiting for the first Claude event…",
+  "已派给 {0}，等待第一条执行记录…": "Sent to {0}. Waiting for the first event…",
+  "等待 {0} 下一步": "Waiting for {0}…",
+  "派给 Claude": "Send to Claude"
 }

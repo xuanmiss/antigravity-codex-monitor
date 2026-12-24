@@ -111,7 +111,7 @@ def repair_desktop(root):
 
 
 NAME = "antigravity-codex-monitor"
-REPO = "Lyl101010/" + NAME
+REPO = "xuanmiss/" + NAME
 LATEST_API = f"https://api.github.com/repos/{REPO}/releases/latest"
 LATEST_METADATA = f"https://github.com/{REPO}/releases/latest/download/monitor-update.json"
 NOTICE_FILE = "major-upgrade.json"

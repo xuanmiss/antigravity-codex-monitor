@@ -4,8 +4,8 @@
   "description": "Dispatch, steer, and monitor local Codex CLI or DeepSeek Harness tasks with live diffs, event follow-up, and token usage inside Antigravity.",
   "license": "MIT",
   "author": "Lyl101010",
-  "repository": "https://github.com/Lyl101010/antigravity-codex-monitor",
-  "homepage": "https://github.com/Lyl101010/antigravity-codex-monitor",
+  "repository": "https://github.com/xuanmiss/antigravity-codex-monitor",
+  "homepage": "https://github.com/xuanmiss/antigravity-codex-monitor",
   "keywords": [
     "antigravity",
     "codex",
@@ -29,9 +29,9 @@
       "Zero-poll event sidecar follow-up and isolated Git worktree concurrency",
       "Cross-provider model picker, Codex Fast toggle, and DSH subagent controls"
     ],
-    "websiteURL": "https://github.com/Lyl101010/antigravity-codex-monitor",
-    "privacyPolicyURL": "https://github.com/Lyl101010/antigravity-codex-monitor/blob/main/SECURITY.md",
-    "termsOfServiceURL": "https://github.com/Lyl101010/antigravity-codex-monitor/blob/main/LICENSE",
+    "websiteURL": "https://github.com/xuanmiss/antigravity-codex-monitor",
+    "privacyPolicyURL": "https://github.com/xuanmiss/antigravity-codex-monitor/blob/main/SECURITY.md",
+    "termsOfServiceURL": "https://github.com/xuanmiss/antigravity-codex-monitor/blob/main/LICENSE",
     "logo": "./plugin/assets/logo.svg",
     "composerIcon": "./plugin/assets/logo.svg",
     "screenshots": [
